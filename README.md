@@ -13,9 +13,9 @@
 
 | 平台 | 最新版本 (`versionCode`) | 安装包体积 | SHA-256 校验值 | HTTPS 下载直链 |
 | :--- | :--- | :--- | :--- | :--- |
-| **全品牌电视 TV 版**<br>（小米/红米/华为/荣耀/海信/TCL/创维/索尼/安卓盒子） | `v0.16.45` (`66`)<br>`com.hongguotv.xiaomi` | `3,698,740 B`<br>（约 3.53 MB） | `438a074cb88489593afa9b08357a0bc288fc700827fb6308d9f6fb1a34b52f80` | [下载 HongGuoTV-TV.apk](https://scientificexploration.art/hongguotv/HongGuoTV-TV.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/HongGuoTV-TV.apk`） |
-| **安卓手机 / 平板端**<br>（Android 6.0+ 手机、折叠屏与平板） | `v1.0.8` (`9`)<br>`com.hongguotv.mobile` | `3,187,093 B`<br>（约 3.04 MB） | `15fc863d272b9e82e659afc1c33503574988ea8d623ac1654cea3c15a895612e` | [下载 HongGuo-Mobile.apk](https://scientificexploration.art/hongguotv/mobile/HongGuo-Mobile.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/mobile/HongGuo-Mobile.apk`） |
-| **Windows 电脑桌面端**<br>（Win10 / Win11 64 位，免配环境） | `v1.0.7` (`10007`)<br>`com.hongguotv.desktop` | `174,770,592 B`<br>（约 166.67 MB） | `09506d8312c21641238272af8a3ee1a6e4d3cf80be5144083737060f873b77c8` | [下载 HongGuo-Desktop-Setup.exe](https://scientificexploration.art/hongguotv/desktop/HongGuo-Desktop-Setup.exe)<br>（IP 备用：`http://124.220.54.64/hongguotv/desktop/HongGuo-Desktop-Setup.exe`） |
+| **全品牌电视 TV 版**<br>（小米/红米/华为/荣耀/海信/TCL/创维/索尼/安卓盒子） | `v0.16.46` (`67`)<br>`com.hongguotv.xiaomi` | `3,700,456 B`<br>（约 3.53 MB） | `a2b34eb97d4e45e99d2f24c4bea5db3f896f5f02a425f6102434fbcf7707589e` | [下载 HongGuoTV-TV.apk](https://scientificexploration.art/hongguotv/HongGuoTV-TV.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/HongGuoTV-TV.apk`） |
+| **安卓手机 / 平板端**<br>（Android 6.0+ 手机、折叠屏与平板） | `v1.0.9` (`10`)<br>`com.hongguotv.mobile` | `3,195,967 B`<br>（约 3.05 MB） | `0ce09c0b6d37059528343cf34dfa22246270bbe5d9a98c7fcf05667fe2bfb585` | [下载 HongGuo-Mobile.apk](https://scientificexploration.art/hongguotv/mobile/HongGuo-Mobile.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/mobile/HongGuo-Mobile.apk`） |
+| **Windows 电脑桌面端**<br>（Win10 / Win11 64 位，免配环境） | `v1.0.8` (`10008`)<br>`com.hongguotv.desktop` | `174,777,914 B`<br>（约 166.68 MB） | `a57b6dc30dbb4c685a176cb90fb650568772487359d78e5802b10b686fbe46ce` | [下载 HongGuo-Desktop-Setup.exe](https://scientificexploration.art/hongguotv/desktop/HongGuo-Desktop-Setup.exe)<br>（IP 备用：`http://124.220.54.64/hongguotv/desktop/HongGuo-Desktop-Setup.exe`） |
 
 ### 安装指引
 - **电视 TV 版**：在电视/盒子系统设置中开启「允许安装未知来源的应用」，使用 U 盘拷贝 `HongGuoTV-TV.apk` 或通过小米电视助手/电视浏览器安装即可；覆盖旧版自动保留账号与追剧记录，后续联网进首页可直接在弹出提示中一键在线升级。

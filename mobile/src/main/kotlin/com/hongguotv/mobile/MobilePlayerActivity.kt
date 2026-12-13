@@ -1868,27 +1868,29 @@ class MobilePlayerActivity : Activity() {
             scrollToPosition(episodeIndex)
         }
         episodeGrid = grid
-        dialog = AlertDialog.Builder(this)
-            .setOnDismissListener { if (episodeGrid === grid) episodeGrid = null }
-            .setTitle("选集（共 ${d.episodes.size} 集）")
-            .setView(grid)
-            .setNegativeButton("关闭", null)
-            .show()
+        dialog = MobileStyle.showDialog(
+            AlertDialog.Builder(this)
+                .setOnDismissListener { if (episodeGrid === grid) episodeGrid = null }
+                .setTitle("选集（共 ${d.episodes.size} 集）")
+                .setView(grid)
+                .setNegativeButton("关闭", null),
+        )
     }
 
     private fun showSpeedPickerDialog() {
         val speeds = PlaybackSpeed.options
-        AlertDialog.Builder(this)
-            .setTitle("选择播放倍速（仅本剧记忆）")
-            .setItems(speeds.map { PlaybackSpeed.label(it) }.toTypedArray()) { _, i ->
-                activeSpeed = speeds[i]
-                speedBtn.text = PlaybackSpeed.label(activeSpeed)
-                player?.playbackParameters = PlaybackParameters(activeSpeed)
-                val old = runtime.prefs.seriesOverride(series.id) ?: MobileSeriesOverride()
-                runtime.prefs.saveSeriesOverride(series.id, old.copy(speed = activeSpeed))
-            }
-            .setNegativeButton("关闭", null)
-            .show()
+        MobileStyle.showDialog(
+            AlertDialog.Builder(this)
+                .setTitle("选择播放倍速（仅本剧记忆）")
+                .setItems(speeds.map { PlaybackSpeed.label(it) }.toTypedArray()) { _, i ->
+                    activeSpeed = speeds[i]
+                    speedBtn.text = PlaybackSpeed.label(activeSpeed)
+                    player?.playbackParameters = PlaybackParameters(activeSpeed)
+                    val old = runtime.prefs.seriesOverride(series.id) ?: MobileSeriesOverride()
+                    runtime.prefs.saveSeriesOverride(series.id, old.copy(speed = activeSpeed))
+                }
+                .setNegativeButton("关闭", null),
+        )
     }
 
     private fun showQualityAndEffectsDialog() {
@@ -1921,26 +1923,30 @@ class MobilePlayerActivity : Activity() {
             val cur = runtime.prefs.seriesOverride(series.id)
             val skipOpts = MobilePrefsStore.skipOptions
             val labels = skipOpts.map { if (it == 0) "不跳过" else "跳过 ${it}s" }.toTypedArray()
-            AlertDialog.Builder(this)
-                .setTitle("设置本剧片头跳过")
-                .setItems(labels) { _, i ->
-                    AlertDialog.Builder(this)
-                        .setTitle("设置本剧片尾跳过")
-                        .setItems(labels) { _, o ->
-                            runtime.prefs.saveSeriesOverride(
-                                series.id,
-                                (cur ?: MobileSeriesOverride()).copy(
-                                    skipIntroSeconds = skipOpts[i],
-                                    skipOutroSeconds = skipOpts[o],
-                                ),
-                            )
-                            introSeconds = skipOpts[i]
-                            outroSeconds = skipOpts[o]
-                            Toast.makeText(this, "已保存本剧专属片头片尾跳过设定", Toast.LENGTH_SHORT).show()
-                        }
-                        .show()
-                }
-                .show()
+            MobileStyle.showDialog(
+                AlertDialog.Builder(this)
+                    .setTitle("设置本剧片头跳过")
+                    .setItems(labels) { _, i ->
+                        MobileStyle.showDialog(
+                            AlertDialog.Builder(this)
+                                .setTitle("设置本剧片尾跳过")
+                                .setItems(labels) { _, o ->
+                                    runtime.prefs.saveSeriesOverride(
+                                        series.id,
+                                        (cur ?: MobileSeriesOverride()).copy(
+                                            skipIntroSeconds = skipOpts[i],
+                                            skipOutroSeconds = skipOpts[o],
+                                        ),
+                                    )
+                                    introSeconds = skipOpts[i]
+                                    outroSeconds = skipOpts[o]
+                                    Toast.makeText(this, "已保存本剧专属片头片尾跳过设定", Toast.LENGTH_SHORT).show()
+                                }
+                                .setNegativeButton("取消", null),
+                        )
+                    }
+                    .setNegativeButton("取消", null),
+            )
         })
         opts += ("系列季与关联推荐" to { showRelatedDialog() })
         opts += ("添加当前时刻场景书签" to {
@@ -1950,11 +1956,12 @@ class MobilePlayerActivity : Activity() {
             Toast.makeText(this, "已打标第 ${episodeIndex + 1} 集 ${formatTime(pos)} 精彩瞬间", Toast.LENGTH_SHORT).show()
         })
 
-        AlertDialog.Builder(this)
-            .setTitle("画质与视听增强")
-            .setItems(opts.map { it.first }.toTypedArray()) { _, i -> opts[i].second() }
-            .setNegativeButton("关闭", null)
-            .show()
+        MobileStyle.showDialog(
+            AlertDialog.Builder(this)
+                .setTitle("画质与视听增强")
+                .setItems(opts.map { it.first }.toTypedArray()) { _, i -> opts[i].second() }
+                .setNegativeButton("关闭", null),
+        )
     }
 
     private fun currentPage(ticket: Long) = !destroyed && !isFinishing && !isDestroyed &&
@@ -1968,69 +1975,72 @@ class MobilePlayerActivity : Activity() {
             if (runtime.prefs.danmakuEnabled) "关闭实时弹幕" else "开启实时弹幕",
             "查看本剧精选评论与热议",
         )
-        AlertDialog.Builder(this)
-            .setTitle("评论与弹幕")
-            .setItems(options) { _, which ->
-                if (which == 0) {
-                    runtime.prefs.danmakuEnabled = enabled
-                    danmakuEnabled = enabled
-                    danmakuView.setDanmakuEnabled(enabled)
-                    if (enabled && firstFrame) currentAttachedEpisodeId?.let(::loadDanmaku)
-                    else if (!enabled) {
-                        commentScope?.cancel()
-                        commentScope = null
-                        lastDanmakuLoadEp = ""
-                    }
-                    Toast.makeText(this, if (enabled) "弹幕已开启" else "弹幕已关闭", Toast.LENGTH_SHORT).show()
-                } else {
-                    if (!currentPage(ticket) || requestedEpisodeId != epId) return@setItems
-                    hotScope?.cancel()
-                    val scope = RequestScope().also { hotScope = it }
-                    Toast.makeText(this, "正在读取热门剧评…", Toast.LENGTH_SHORT).show()
-                    auxExecutor.execute {
-                        runCatching { scope.run { publicComments.read(series.id, epId) } }
-                            .onSuccess { json ->
-                                val lines = buildList {
-                                    val arr = json.optJSONObject("comments")?.optJSONArray("items")
-                                    if (arr != null) {
-                                        for (i in 0 until arr.length()) {
-                                            val c = arr.optJSONObject(i) ?: continue
-                                            add("【${c.optString("author").ifBlank { "观众" }}】${c.optString("content")}")
+        MobileStyle.showDialog(
+            AlertDialog.Builder(this)
+                .setTitle("评论与弹幕")
+                .setItems(options) { _, which ->
+                    if (which == 0) {
+                        runtime.prefs.danmakuEnabled = enabled
+                        danmakuEnabled = enabled
+                        danmakuView.setDanmakuEnabled(enabled)
+                        if (enabled && firstFrame) currentAttachedEpisodeId?.let(::loadDanmaku)
+                        else if (!enabled) {
+                            commentScope?.cancel()
+                            commentScope = null
+                            lastDanmakuLoadEp = ""
+                        }
+                        Toast.makeText(this, if (enabled) "弹幕已开启" else "弹幕已关闭", Toast.LENGTH_SHORT).show()
+                    } else {
+                        if (!currentPage(ticket) || requestedEpisodeId != epId) return@setItems
+                        hotScope?.cancel()
+                        val scope = RequestScope().also { hotScope = it }
+                        Toast.makeText(this, "正在读取热门剧评…", Toast.LENGTH_SHORT).show()
+                        auxExecutor.execute {
+                            runCatching { scope.run { publicComments.read(series.id, epId) } }
+                                .onSuccess { json ->
+                                    val lines = buildList {
+                                        val arr = json.optJSONObject("comments")?.optJSONArray("items")
+                                        if (arr != null) {
+                                            for (i in 0 until arr.length()) {
+                                                val c = arr.optJSONObject(i) ?: continue
+                                                add("【${c.optString("author").ifBlank { "观众" }}】${c.optString("content")}")
+                                            }
                                         }
                                     }
-                                }
-                                main.post {
-                                    if (!currentPage(ticket) || hotScope !== scope || requestedEpisodeId != epId) return@post
-                                    hotScope = null
-                                    val tv = TextView(this).apply {
-                                        text = if (lines.isEmpty()) "暂无公开热评" else lines.joinToString("\n\n")
-                                        textSize = 14f
-                                        setTextColor(MobileStyle.textPrimary)
-                                        setPadding(
-                                            MobileStyle.dp(this@MobilePlayerActivity, 16),
-                                            MobileStyle.dp(this@MobilePlayerActivity, 12),
-                                            MobileStyle.dp(this@MobilePlayerActivity, 16),
-                                            MobileStyle.dp(this@MobilePlayerActivity, 12),
+                                    main.post {
+                                        if (!currentPage(ticket) || hotScope !== scope || requestedEpisodeId != epId) return@post
+                                        hotScope = null
+                                        val tv = TextView(this).apply {
+                                            text = if (lines.isEmpty()) "暂无公开热评" else lines.joinToString("\n\n")
+                                            textSize = 14f
+                                            setTextColor(MobileStyle.textPrimary)
+                                            setPadding(
+                                                MobileStyle.dp(this@MobilePlayerActivity, 16),
+                                                MobileStyle.dp(this@MobilePlayerActivity, 12),
+                                                MobileStyle.dp(this@MobilePlayerActivity, 16),
+                                                MobileStyle.dp(this@MobilePlayerActivity, 12),
+                                            )
+                                        }
+                                        MobileStyle.showDialog(
+                                            AlertDialog.Builder(this)
+                                                .setTitle("热门剧评（${lines.size}）")
+                                                .setView(ScrollView(this).apply { addView(tv) })
+                                                .setPositiveButton("关闭", null),
                                         )
                                     }
-                                    AlertDialog.Builder(this)
-                                        .setTitle("热门剧评（${lines.size}）")
-                                        .setView(ScrollView(this).apply { addView(tv) })
-                                        .setPositiveButton("关闭", null)
-                                        .show()
                                 }
-                            }
-                            .onFailure { err ->
-                                main.post {
-                                    if (!currentPage(ticket) || hotScope !== scope || requestedEpisodeId != epId) return@post
-                                    hotScope = null
-                                    Toast.makeText(this, err.message ?: "读取失败", Toast.LENGTH_SHORT).show()
+                                .onFailure { err ->
+                                    main.post {
+                                        if (!currentPage(ticket) || hotScope !== scope || requestedEpisodeId != epId) return@post
+                                        hotScope = null
+                                        Toast.makeText(this, err.message ?: "读取失败", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
-                            }
+                        }
                     }
                 }
-            }
-            .show()
+                .setNegativeButton("关闭", null),
+        )
     }
 
     private fun showRelatedDialog() {
@@ -2040,22 +2050,23 @@ class MobilePlayerActivity : Activity() {
             return
         }
         val labels = list.map { "${it.series.title}（${it.label}）" }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("系列季与关联推荐")
-            .setItems(labels) { _, idx ->
-                val work = list[idx]
-                if (work.upcoming) {
-                    runtime.account.reserveWork(work) { res ->
-                        res.onSuccess { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
-                            .onFailure { Toast.makeText(this, it.message ?: "预约失败", Toast.LENGTH_SHORT).show() }
+        MobileStyle.showDialog(
+            AlertDialog.Builder(this)
+                .setTitle("系列季与关联推荐")
+                .setItems(labels) { _, idx ->
+                    val work = list[idx]
+                    if (work.upcoming) {
+                        runtime.account.reserveWork(work) { res ->
+                            res.onSuccess { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+                                .onFailure { Toast.makeText(this, it.message ?: "预约失败", Toast.LENGTH_SHORT).show() }
+                        }
+                    } else {
+                        runtime.openPlayer(this, work.series)
+                        finish()
                     }
-                } else {
-                    runtime.openPlayer(this, work.series)
-                    finish()
                 }
-            }
-            .setNegativeButton("关闭", null)
-            .show()
+                .setNegativeButton("关闭", null),
+        )
     }
 
     private fun castCurrentToTv() {
@@ -2126,16 +2137,17 @@ class MobilePlayerActivity : Activity() {
             val cur = if (mode == activeFrameMode) " [当前]" else ""
             "${mode.label}$cur — ${mode.description}"
         }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("视频铺设类型")
-            .setItems(labels) { _, idx ->
-                applyAndSaveFrameMode(modes[idx], asDefault = false)
-            }
-            .setNeutralButton("设为全局默认") { _, _ ->
-                applyAndSaveFrameMode(activeFrameMode, asDefault = true)
-            }
-            .setNegativeButton("关闭", null)
-            .show()
+        MobileStyle.showDialog(
+            AlertDialog.Builder(this)
+                .setTitle("视频铺设类型")
+                .setItems(labels) { _, idx ->
+                    applyAndSaveFrameMode(modes[idx], asDefault = false)
+                }
+                .setNeutralButton("设为全局默认") { _, _ ->
+                    applyAndSaveFrameMode(activeFrameMode, asDefault = true)
+                }
+                .setNegativeButton("关闭", null),
+        )
     }
 
     private fun applyImmersiveSystemBars() {

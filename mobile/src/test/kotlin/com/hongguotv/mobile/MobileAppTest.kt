@@ -1634,4 +1634,27 @@ class MobileAppTest {
         view.simulateVideoAspectRatioChangedForTest(16f / 9f)
         assertEquals(4f / 3f, view.currentAppliedAspectRatioForTest(), 0.001f)
     }
+
+    @Test
+    fun mobileDanmakuAvoidsCollisionsAndDeduplicatesRecentText() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val danmaku = MobileDanmakuView(context)
+        danmaku.layout(0, 0, 1080, 720)
+        danmaku.setItems(listOf(
+            MobileDanmakuView.Item("1", "高能名场面", 1000),
+            MobileDanmakuView.Item("2", "高能名场面", 1200),
+            MobileDanmakuView.Item("3", "太燃了", 1200),
+            MobileDanmakuView.Item("4", "主角逆袭", 1250),
+        ))
+        danmaku.updateTime(1250L)
+        val field = danmaku.javaClass.getDeclaredField("active").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val active = field.get(danmaku) as List<Any>
+        // "高能名场面" 在 4.5s 内仅保留 1 条，三条有效弹幕分配到不同轨道零重叠
+        assertEquals(3, active.size)
+        val lanes = active.map { item ->
+            item.javaClass.getDeclaredField("lane").apply { isAccessible = true }.getInt(item)
+        }
+        assertEquals(3, lanes.toSet().size)
+    }
 }

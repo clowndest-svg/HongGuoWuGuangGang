@@ -39,14 +39,34 @@ export interface RenditionTier {
 }
 
 export interface BridgeFailure {
-  error: string; code?: string; retryable?: boolean; diagnosticId?: string; exitCode?: number | null;
+  error: string;
+  code?: string;
+  retryable?: boolean;
+  diagnosticId?: string;
+  exitCode?: number | null;
+  retrySeconds?: number;
+  canRetryCode?: boolean;
 }
 
 export class BridgeError extends Error {
   failure: BridgeFailure;
   constructor(failure: BridgeFailure) {
-    super([failure.error, failure.code, failure.exitCode != null ? '退出码 ' + failure.exitCode : '',
-      failure.diagnosticId, failure.retryable === false ? '请更换片源或画质' : ''].filter(Boolean).join(' · '));
+    const isAuthFailure = Boolean(
+      failure.code && /^(SMS_|INVALID_MOBILE|INVALID_CODE|LOGIN_|STALE_LOGIN)/.test(failure.code),
+    );
+    super(
+      isAuthFailure
+        ? failure.error
+        : [
+            failure.error,
+            failure.code,
+            failure.exitCode != null ? '退出码 ' + failure.exitCode : '',
+            failure.diagnosticId,
+            failure.retryable === false ? '请更换片源或画质' : '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
+    );
     this.failure = failure;
   }
 }

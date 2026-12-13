@@ -1,14 +1,25 @@
 :root {
-  --bg-root: #0d0f14;
+  --bg-root: #0b0c10;
   --bg-panel: #141720;
-  --bg-surface: #1b202d;
-  --bg-hover: #242b3c;
+  --bg-surface: #1c2130;
+  --bg-elevated: #23293b;
+  --bg-hover: #283044;
   --border: #2b3346;
-  --accent: #ff4f33;
-  --accent-soft: rgba(255, 79, 51, 0.16);
-  --text-main: #f4f6fa;
+  --border-strong: #39445d;
+  --accent: #ff4b3e;
+  --accent-end: #ff6845;
+  --accent-grad: linear-gradient(135deg, #ff3b30 0%, #ff6845 100%);
+  --accent-soft: rgba(255, 75, 62, 0.16);
+  --text-main: #f5f7fa;
   --text-sub: #9ca7bd;
-  --text-muted: #647089;
+  --text-muted: #6b768c;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-modal: 16px;
 }
 
 * {
@@ -25,6 +36,7 @@ body,
   background: var(--bg-root);
   color: var(--text-main);
   font-family: 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
   overflow: hidden;
 }
 
@@ -47,28 +59,80 @@ body,
 }
 
 .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
   border: 1px solid var(--border);
   background: var(--bg-surface);
   color: var(--text-main);
-  border-radius: 8px;
-  padding: 6px 12px;
+  border-radius: var(--radius-md);
+  padding: 6px 13px;
   font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease, box-shadow 0.16s ease;
 }
 
-.btn:hover {
+.btn:hover:not(:disabled) {
   background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+.btn:focus-visible,
+.text-input:focus,
+.country-select:focus,
+select.btn:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(255, 75, 62, 0.28);
 }
 
 .btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-grad);
+  border-color: transparent;
   color: #fff;
+  font-weight: 600;
+  box-shadow: 0 4px 14px rgba(255, 59, 48, 0.24);
 }
 
-.btn-primary:hover {
-  background: #e94227;
+.btn-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #ff4b3e 0%, #ff7959 100%);
+  border-color: transparent;
+  box-shadow: 0 6px 18px rgba(255, 59, 48, 0.34);
+}
+
+.btn-subtle {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.1);
+  color: var(--text-sub);
+}
+
+.btn-subtle:hover:not(:disabled) {
+  color: var(--text-main);
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.text-input {
+  width: 100%;
+  min-height: 38px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  color: var(--text-main);
+  border-radius: var(--radius-md);
+  padding: 7px 12px;
+  font-size: 13px;
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.text-input::placeholder {
+  color: var(--text-muted);
 }
 
 .chip {
@@ -76,22 +140,30 @@ body,
   background: var(--bg-panel);
   color: var(--text-sub);
   border-radius: 999px;
-  padding: 4px 12px;
+  padding: 5px 13px;
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.chip:hover {
+  background: var(--bg-surface);
+  color: var(--text-main);
 }
 
 .chip.active {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-grad);
+  border-color: transparent;
   color: #fff;
+  font-weight: 600;
 }
 
 .card {
   background: var(--bg-panel);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
 }
 
 .global-toast {
@@ -101,13 +173,15 @@ body,
   left: 50%;
   transform: translateX(-50%);
   max-width: 90vw;
-  padding: 10px 16px;
-  background: #232936;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  padding: 10px 18px;
+  background: rgba(20, 23, 32, 0.96);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(8px);
   overflow-wrap: anywhere;
 }
-button:disabled { opacity: .55; cursor: default; }
+button:disabled { opacity: .52; cursor: not-allowed; }
 .compact-nav { display: none; }
 @media (max-width: 850px) {
   .compact-nav { display: block; }

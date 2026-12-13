@@ -381,8 +381,10 @@ function onOutroChange(ev: Event) {
   background: var(--bg-surface);
   color: var(--text-main);
   border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  padding: 4px 8px;
+  font-size: 12px;
+  cursor: pointer;
 }
 .ep-grid {
   display: grid;
@@ -393,15 +395,21 @@ function onOutroChange(ev: Event) {
   border: 1px solid var(--border);
   background: var(--bg-surface);
   color: var(--text-main);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 7px 0;
   cursor: pointer;
   font-size: 12px;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.ep-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
 }
 .ep-btn.current {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-grad);
+  border-color: transparent;
   color: #fff;
+  font-weight: 600;
 }
 .comment-toolbar {
   display: flex;

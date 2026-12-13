@@ -18,11 +18,11 @@ object TvStyle {
             Palette(id, label, it[0], it[1], it[2], it[3], it[4], it[5], it[6])
         }
     val themes = listOf(
-        palette("dark", "经典黑", "#111317", "#1D2026", "#2B2F36", "#FF705F", "#F3F4F6", "#A4ACB9", "#40454E"),
+        palette("dark", "经典黑", "#0B0C10", "#141720", "#1E2434", "#FF4B3E", "#F5F7FA", "#9CA7BD", "#2B3346"),
         palette("light", "纯净白", "#F3F5F8", "#FFFFFF", "#E1E7F0", "#B83226", "#172033", "#526078", "#BCC6D5"),
         palette("sand", "暖米色", "#F4EFE5", "#FFFBF2", "#E8DDC9", "#984020", "#332A20", "#6D604E", "#C7B89D"),
         palette("forest", "森林绿", "#101E1A", "#192D26", "#2A4539", "#88D5A7", "#EFF8F1", "#AAC1B2", "#4B6858"),
-        palette("ocean", "深海蓝", "#101B2D", "#192B43", "#2A405E", "#87C7FF", "#F0F6FF", "#ADBDD3", "#49617F"),
+        palette("ocean", "深海蓝", "#0D1626", "#152338", "#203452", "#5BB3FF", "#F0F6FF", "#9FB4CF", "#2E4566"),
     )
     var current: Palette = themes.first()
         private set
@@ -43,11 +43,11 @@ object TvStyle {
     val outline get() = current.outline
     const val POSTER_ASPECT = .7f
 
-    fun shape(context: Context, color: Int, border: Int = Color.TRANSPARENT, radius: Int = 10) =
+    fun shape(context: Context, color: Int, border: Int = Color.TRANSPARENT, radius: Int = 10, borderWidthDp: Int = 2) =
         GradientDrawable().apply {
             setColor(color)
             cornerRadius = radius * context.resources.displayMetrics.density
-            setStroke((2 * context.resources.displayMetrics.density).toInt(), border)
+            setStroke((borderWidthDp * context.resources.displayMetrics.density).toInt().coerceAtLeast(if (border == Color.TRANSPARENT) 0 else 1), border)
         }
 
     fun card(context: Context, focused: Boolean, selected: Boolean = false) =

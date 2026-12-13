@@ -2,20 +2,24 @@
 package com.hongguotv.mobile
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.text.InputFilter
 import android.text.TextUtils
 import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -37,17 +41,17 @@ import okhttp3.Request
 internal object MobileStyle {
     const val bgPrimary = 0xFF0B0C10.toInt()
     const val bgCard = 0xFF141720.toInt()
-    const val bgSurface = 0xFF1D2230.toInt()
-    const val bgElevated = 0xFF262D40.toInt()
-    const val border = 0x1AFFFFFF
-    const val dividerColor = 0x14FFFFFF
+    const val bgSurface = 0xFF1C2130.toInt()
+    const val bgElevated = 0xFF252C3F.toInt()
+    const val border = 0xFF2B3346.toInt()
+    const val dividerColor = 0x16FFFFFF
     const val accent = 0xFFFF4B3E.toInt()
     const val accentStart = 0xFFFF3B30.toInt()
     const val accentEnd = 0xFFFF6845.toInt()
-    const val accentSoft = 0x26FF4B3E
-    const val textPrimary = 0xFFF6F7FB.toInt()
-    const val textSecondary = 0xFF9DA5B8.toInt()
-    const val textMuted = 0xFF6E778B.toInt()
+    const val accentSoft = 0x29FF4B3E
+    const val textPrimary = 0xFFF5F7FA.toInt()
+    const val textSecondary = 0xFF9CA7BD.toInt()
+    const val textMuted = 0xFF6B768C.toInt()
     const val success = 0xFF34D399.toInt()
     const val warning = 0xFFFBBF24.toInt()
     const val danger = 0xFFF87171.toInt()
@@ -162,6 +166,7 @@ internal object MobileStyle {
         context: Context,
         label: String,
         primary: Boolean = false,
+        radiusDp: Int = 10,
         onClick: () -> Unit,
     ): TextView = TextView(context).apply {
         text = label
@@ -169,14 +174,93 @@ internal object MobileStyle {
         typeface = if (primary) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         gravity = Gravity.CENTER
         setTextColor(if (primary) Color.WHITE else textPrimary)
-        background = if (primary) coralGradientBg(20, context) else roundedBg(bgSurface, 20, context, border)
+        background = if (primary) coralGradientBg(radiusDp, context) else roundedBg(bgSurface, radiusDp, context, border)
         val h = dp(context, 14)
-        val v = dp(context, 9)
+        val v = dp(context, 10)
         setPadding(h, v, h, v)
+        minimumHeight = dp(context, 40)
         isSingleLine = true
         ellipsize = TextUtils.TruncateAt.END
         setOnClickListener { onClick() }
     }
+
+    /** 三端统一的暗色圆角输入框：聚焦显示品牌红边，去除系统默认丑陋底线。 */
+    fun input(
+        context: Context,
+        hintText: String,
+        inputTypeFlags: Int = android.text.InputType.TYPE_CLASS_TEXT,
+        maxLength: Int = 64,
+    ): EditText = EditText(context).apply {
+        hint = hintText
+        inputType = inputTypeFlags
+        isSingleLine = true
+        filters = arrayOf(InputFilter.LengthFilter(maxLength))
+        textSize = 14f
+        setTextColor(textPrimary)
+        setHintTextColor(textMuted)
+        val h = dp(context, 13)
+        val v = dp(context, 10)
+        setPadding(h, v, h, v)
+        minimumHeight = dp(context, 42)
+        background = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), roundedBg(bgSurface, 10, context, accent, 1))
+            addState(intArrayOf(), roundedBg(bgSurface, 10, context, border, 1))
+        }
+    }
+
+    /** 统一弹窗视觉系统：暗色面板、加粗标题、品牌珊瑚主按钮与一致内边距。 */
+    fun styleDialog(dialog: AlertDialog): AlertDialog {
+        val context = dialog.context
+        dialog.window?.apply {
+            setBackgroundDrawable(roundedBg(bgCard, 16, context, border, 1))
+            setDimAmount(0.74f)
+        }
+        val titleId = context.resources.getIdentifier("alertTitle", "id", "android")
+        if (titleId != 0) {
+            dialog.findViewById<TextView>(titleId)?.apply {
+                setTextColor(textPrimary)
+                textSize = 17f
+                typeface = Typeface.DEFAULT_BOLD
+            }
+        }
+        dialog.findViewById<TextView>(android.R.id.message)?.apply {
+            setTextColor(textSecondary)
+            textSize = 14f
+            setLineSpacing(dp(context, 3).toFloat(), 1.25f)
+        }
+        fun panel(name: String): View? {
+            val id = context.resources.getIdentifier(name, "id", "android")
+            return if (id == 0) null else dialog.findViewById(id)
+        }
+        panel("parentPanel")?.apply {
+            background = roundedBg(bgCard, 16, context, border, 1)
+            for (part in listOf("topPanel", "contentPanel", "customPanel", "buttonPanel")) {
+                panel(part)?.background = null
+            }
+        }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+            background = coralGradientBg(10, context)
+            setPadding(dp(context, 16), dp(context, 8), dp(context, 16), dp(context, 8))
+        }
+        listOf(AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL).forEach { which ->
+            dialog.getButton(which)?.apply {
+                isAllCaps = false
+                setTextColor(textSecondary)
+                background = roundedBg(bgSurface, 10, context, border, 1)
+                setPadding(dp(context, 14), dp(context, 8), dp(context, 14), dp(context, 8))
+            }
+        }
+        return dialog
+    }
+
+    fun showDialog(builder: AlertDialog.Builder): AlertDialog =
+        builder.create().also {
+            it.show()
+            styleDialog(it)
+        }
 
     fun glassPill(
         context: Context,

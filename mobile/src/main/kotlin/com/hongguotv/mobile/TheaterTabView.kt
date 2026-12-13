@@ -946,24 +946,26 @@ internal class TheaterTabView(
     private fun showSeriesMenu(series: Series) {
         val actions = arrayOf("立即播放", "查看出品方更多作品", "加入/取消追剧", "投屏到局域网电视", "隐藏此剧")
         cancelAction()
-        dialog = AlertDialog.Builder(activity)
-            .setTitle(series.title)
-            .setItems(actions) { _, which ->
-                when (which) {
-                    0 -> runtime.openPlayer(activity, series)
-                    1 -> showProducerWorks(series)
-                    2 -> runtime.account.toggleFavorite(series) { _, msg ->
-                        if (root.isShown && !destroyed) Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
-                    }
-                    3 -> castToTv(series)
-                    4 -> {
-                        runtime.prefs.hideSeries(series)
-                        Toast.makeText(activity, "已隐藏《${series.title}》", Toast.LENGTH_SHORT).show()
-                        renderContent()
+        dialog = MobileStyle.showDialog(
+            AlertDialog.Builder(activity)
+                .setTitle(series.title)
+                .setItems(actions) { _, which ->
+                    when (which) {
+                        0 -> runtime.openPlayer(activity, series)
+                        1 -> showProducerWorks(series)
+                        2 -> runtime.account.toggleFavorite(series) { _, msg ->
+                            if (root.isShown && !destroyed) Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                        }
+                        3 -> castToTv(series)
+                        4 -> {
+                            runtime.prefs.hideSeries(series)
+                            Toast.makeText(activity, "已隐藏《${series.title}》", Toast.LENGTH_SHORT).show()
+                            renderContent()
+                        }
                     }
                 }
-            }
-            .show()
+                .setNegativeButton("取消", null),
+        )
     }
 
     private fun showProducerWorks(series: Series) {
@@ -981,10 +983,12 @@ internal class TheaterTabView(
                         Toast.makeText(activity, "出品方「${producer.name}」暂无更多短剧", Toast.LENGTH_SHORT).show()
                     } else {
                         val names = works.map { it.title }.toTypedArray()
-                        dialog = AlertDialog.Builder(activity)
-                            .setTitle("出品方：${producer.name}")
-                            .setItems(names) { _, idx -> runtime.openPlayer(activity, works[idx]) }
-                            .show()
+                        dialog = MobileStyle.showDialog(
+                            AlertDialog.Builder(activity)
+                                .setTitle("出品方：${producer.name}")
+                                .setItems(names) { _, idx -> runtime.openPlayer(activity, works[idx]) }
+                                .setNegativeButton("关闭", null),
+                        )
                     }
                 }.onFailure { err ->
                     Toast.makeText(activity, err.message ?: "查询失败", Toast.LENGTH_SHORT).show()

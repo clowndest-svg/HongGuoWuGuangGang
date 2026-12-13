@@ -106,14 +106,14 @@ console.log('[OK] Desktop updater RSA-2048 signature, tamper, expiry, and anti-r
 test('发布版本与锁文件一致', () => {
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url)));
   const lock = JSON.parse(fs.readFileSync(new URL('../package-lock.json', import.meta.url)));
-  assert.equal(CURRENT_VERSION_CODE, 10007);
-  assert.equal(CURRENT_VERSION_NAME, '1.0.7');
+  assert.equal(CURRENT_VERSION_CODE, 10008);
+  assert.equal(CURRENT_VERSION_NAME, '1.0.8');
   for (const version of [pkg.version, lock.version, lock.packages[''].version]) assert.equal(version, CURRENT_VERSION_NAME);
 });
 
 test('HTTPS 失败自动切换 IP 备用线路、损坏缓存重下且哈希不符立刻拒绝并清理', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-update-'));
-  const name = 'hongguotv-desktop-1.0.7-win64.exe';
+  const name = 'hongguotv-desktop-1.0.8-win64.exe';
   const target = path.join(dir, name);
   const data = Buffer.from('fixture');
   const update = { installer: { name, size: data.length, sha256: crypto.createHash('sha256').update(data).digest('hex') } };

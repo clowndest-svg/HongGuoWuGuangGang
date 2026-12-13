@@ -27,8 +27,8 @@ class TvSocial(
         const val DEFAULT_FONT_DP = 24
         const val MIN_FONT_DP = 8
         const val MAX_FONT_DP = 40
-        const val DEFAULT_TRAVEL_MS = 7000
-        const val DEFAULT_OPACITY = 85
+        const val DEFAULT_TRAVEL_MS = 9000
+        const val DEFAULT_OPACITY = 90
         const val DEFAULT_STROKE_DP = 2
         const val DEFAULT_LINE_HEIGHT_TENTHS = 16
         const val MAX_LANES = 12
@@ -531,6 +531,7 @@ class TvSocial(
         private val outline = Paint(fill).apply {
             style = Paint.Style.STROKE
             strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
             color = Color.BLACK
         }
         private var items: List<DanmakuItem> = emptyList()
@@ -567,8 +568,8 @@ class TvSocial(
             fill.textSize = textSizePx.toFloat()
             fill.alpha = alpha
             outline.textSize = fill.textSize
-            outline.alpha = alpha
-            outline.strokeWidth = strokePx.toFloat()
+            outline.alpha = minOf(255, (alpha * 1.15f).toInt())
+            outline.strokeWidth = strokePx * 1.45f
 
             val metrics = fill.fontMetricsInt
             val textHeightPx = (metrics.bottom - metrics.top + strokePx).coerceAtLeast(1)
@@ -580,7 +581,9 @@ class TvSocial(
                 bottomInsetPx = minOf(dp(44), height / 8),
                 textHeightPx = textHeightPx,
             )
-            firstBaseline = region.topPx - metrics.top + strokePx / 2f
+            // 防止顶部贴边弹幕被电视边框或顶部栏裁切，同时保持 DanmakuArea.region() 坐标契约不变。
+            val safeTopPx = maxOf(region.topPx, minOf(dp(14), height / 36))
+            firstBaseline = safeTopPx - metrics.top + strokePx / 2f
             travelMs = prefs.getInt("travel", DEFAULT_TRAVEL_MS).coerceIn(1000, 30000)
             val configured = prefs.getInt("lanes", 0)
             val configuredMax = if (configured > 0) minOf(configured, MAX_LANES) else MAX_LANES

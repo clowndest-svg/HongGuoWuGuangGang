@@ -28,16 +28,28 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class HttpFailure(
     val status: Int, override val message: String, val code: String = "HTTP_$status",
     val exitCode: Int? = null,
+    val retrySeconds: Int? = null,
+    val canRetryCode: Boolean? = null,
 ) : RuntimeException(message) {
     private val diagnosticId = newToken().take(12)
     fun payload() = json("error" to message, "code" to code, "exitCode" to exitCode,
         "retryable" to (status >= 500 || status in setOf(408, 429) || code == "SOURCE_EXPIRED"),
-        "diagnosticId" to diagnosticId)
+        "diagnosticId" to diagnosticId).apply {
+        if (retrySeconds != null) put("retrySeconds", retrySeconds)
+        if (canRetryCode != null) put("canRetryCode", canRetryCode)
+    }
 }
 
 /** 错误只输出受控文案，不把上游地址、凭证或进程命令带到界面。 */
 internal fun bridgeFailure(error: Exception): HttpFailure = when (error) {
     is HttpFailure -> error
+    is com.hongguotv.core.PhoneLogin.Failure -> HttpFailure(
+        status = if (error.retrySeconds > 0) 429 else 400,
+        message = error.message ?: "短信验证码登录失败",
+        code = if (error.retrySeconds > 0) "SMS_RATE_LIMIT" else "SMS_FAILED",
+        retrySeconds = error.retrySeconds.takeIf { it > 0 },
+        canRetryCode = error.canRetryCode,
+    )
     is SearchSessionExpiredException -> HttpFailure(409, "搜索已过期，请从第一页刷新", "SEARCH_EXPIRED")
     is RemoteVideo.RangeHttpFailure -> if (error.code in setOf(401, 403, 404, 410))
         HttpFailure(410, "播放地址已失效，请刷新片源", "SOURCE_EXPIRED")

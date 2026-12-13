@@ -10,6 +10,7 @@ import com.hongguotv.core.CloudFavorite
 import com.hongguotv.core.CloudProfile
 import com.hongguotv.core.CloudProgress
 import com.hongguotv.core.CloudReservation
+import com.hongguotv.core.PhoneLogin
 import com.hongguotv.core.RelatedWork
 import com.hongguotv.core.Series
 import com.hongguotv.core.WebLogin
@@ -40,8 +41,16 @@ internal class MobileAccountManager(
     private val store = MobileAccountStore(context)
     // 取消账号请求时不得影响共享连接池中的播放、图片或 Feed。
     private val dispatcher = okhttp3.Dispatcher()
+    private val phoneDispatcher = okhttp3.Dispatcher()
     private val client = CloudAccountClient(http.newBuilder().dispatcher(dispatcher)
         .cookieJar(okhttp3.CookieJar.NO_COOKIES).build())
+    // 官方 App Passport 短信登录需启用默认重定向，避免被 Web 无重定向策略干扰。
+    private val phoneHttp = http.newBuilder().dispatcher(phoneDispatcher)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+        .build()
+    val phoneRetryGate = PhoneLogin.RetryGate { android.os.SystemClock.elapsedRealtime() }
 
     @Volatile var credentials: AccountCredentials? = null
         private set
@@ -96,6 +105,10 @@ internal class MobileAccountManager(
     }
 
     fun newLogin() = WebLogin(http)
+
+    fun newPhoneLogin() = PhoneLogin(phoneHttp, phoneRetryGate)
+
+    fun cancelPhoneLogin() = phoneDispatcher.cancelAll()
 
     fun applyCredentials(next: AccountCredentials, valid: () -> Boolean = { true }, callback: (Result<CloudProfile>) -> Unit) {
         val attempt = ++loginAttempt
@@ -292,6 +305,7 @@ internal class MobileAccountManager(
         onChanged = null
         main.removeCallbacksAndMessages(null)
         dispatcher.executorService.shutdownNow()
+        phoneDispatcher.executorService.shutdownNow()
         uploads.shutdownNow()
         worker.shutdownNow()
     }

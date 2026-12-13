@@ -203,13 +203,15 @@ internal class ProfileTabView(
         ) {
             val opts = MobilePrefsStore.qualityOptions
             val labels = opts.map { if (it == 1080) "1080P（高码率优先）" else "${it}P" }.toTypedArray()
-            dialog = AlertDialog.Builder(activity)
-                .setTitle("选择默认最高清晰度")
-                .setItems(labels) { _, idx ->
-                    runtime.prefs.preferredQuality = opts[idx]
-                    render()
-                }
-                .show()
+            dialog = MobileStyle.showDialog(
+                AlertDialog.Builder(activity)
+                    .setTitle("选择默认最高清晰度")
+                    .setItems(labels) { _, idx ->
+                        runtime.prefs.preferredQuality = opts[idx]
+                        render()
+                    }
+                    .setNegativeButton("取消", null),
+            )
         }
         addSettingRow(
             playBox,
@@ -218,33 +220,39 @@ internal class ProfileTabView(
         ) {
             val modes = VideoFrameMode.entries
             val labels = modes.map { "${it.label} — ${it.description}" }.toTypedArray()
-            dialog = AlertDialog.Builder(activity)
-                .setTitle("选择默认视频铺设类型")
-                .setItems(labels) { _, idx ->
-                    runtime.prefs.defaultFrameMode = modes[idx]
-                    render()
-                }
-                .show()
+            dialog = MobileStyle.showDialog(
+                AlertDialog.Builder(activity)
+                    .setTitle("选择默认视频铺设类型")
+                    .setItems(labels) { _, idx ->
+                        runtime.prefs.defaultFrameMode = modes[idx]
+                        render()
+                    }
+                    .setNegativeButton("取消", null),
+            )
         }
         addSettingRow(playBox, "CAS 画面自适应锐化", runtime.prefs.casLevel.label) {
             val entries = MobileCasLevel.entries
-            dialog = AlertDialog.Builder(activity)
-                .setTitle("CAS 画面自适应锐化")
-                .setItems(entries.map { it.label }.toTypedArray()) { _, idx ->
-                    runtime.prefs.casLevel = entries[idx]
-                    render()
-                }
-                .show()
+            dialog = MobileStyle.showDialog(
+                AlertDialog.Builder(activity)
+                    .setTitle("CAS 画面自适应锐化")
+                    .setItems(entries.map { it.label }.toTypedArray()) { _, idx ->
+                        runtime.prefs.casLevel = entries[idx]
+                        render()
+                    }
+                    .setNegativeButton("取消", null),
+            )
         }
         addSettingRow(playBox, "人声清晰增益（Loudness）", runtime.prefs.audioLevel.label) {
             val entries = MobileAudioLevel.entries
-            dialog = AlertDialog.Builder(activity)
-                .setTitle("人声清晰增益")
-                .setItems(entries.map { it.label }.toTypedArray()) { _, idx ->
-                    runtime.prefs.audioLevel = entries[idx]
-                    render()
-                }
-                .show()
+            dialog = MobileStyle.showDialog(
+                AlertDialog.Builder(activity)
+                    .setTitle("人声清晰增益")
+                    .setItems(entries.map { it.label }.toTypedArray()) { _, idx ->
+                        runtime.prefs.audioLevel = entries[idx]
+                        render()
+                    }
+                    .setNegativeButton("取消", null),
+            )
         }
         addSettingRow(playBox, "进度条雪碧图预览", if (runtime.prefs.seekPreviewEnabled) "开启" else "关闭") {
             runtime.prefs.seekPreviewEnabled = !runtime.prefs.seekPreviewEnabled
@@ -257,18 +265,22 @@ internal class ProfileTabView(
         addSettingRow(playBox, "全局跳过片头 / 片尾", "${runtime.prefs.defaultSkipIntroSeconds}s / ${runtime.prefs.defaultSkipOutroSeconds}s", isLast = true) {
             val opts = MobilePrefsStore.skipOptions
             val labels = opts.map { if (it == 0) "不跳过" else "跳过 ${it} 秒" }.toTypedArray()
-            dialog = AlertDialog.Builder(activity)
-                .setTitle("设置默认跳过片头")
-                .setItems(labels) { _, introIdx ->
-                    dialog = AlertDialog.Builder(activity)
-                        .setTitle("设置默认跳过片尾")
-                        .setItems(labels) { _, outroIdx ->
-                            runtime.prefs.saveSkipDefaults(opts[introIdx], opts[outroIdx])
-                            render()
-                        }
-                        .show()
-                }
-                .show()
+            dialog = MobileStyle.showDialog(
+                AlertDialog.Builder(activity)
+                    .setTitle("设置默认跳过片头")
+                    .setItems(labels) { _, introIdx ->
+                        dialog = MobileStyle.showDialog(
+                            AlertDialog.Builder(activity)
+                                .setTitle("设置默认跳过片尾")
+                                .setItems(labels) { _, outroIdx ->
+                                    runtime.prefs.saveSkipDefaults(opts[introIdx], opts[outroIdx])
+                                    render()
+                                }
+                                .setNegativeButton("取消", null),
+                        )
+                    }
+                    .setNegativeButton("取消", null),
+            )
         }
         host.addView(playBox)
 
@@ -286,28 +298,37 @@ internal class ProfileTabView(
         })
         val tvBtns = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
         tvBtns.addView(MobileStyle.button(activity, "配置电视地址", primary = false) {
-            val input = EditText(activity).apply {
-                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            val input = MobileStyle.input(
+                activity,
+                "例如 http://192.168.1.25:38910/xxxx",
+                android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                256,
+            ).apply {
                 setText(runtime.prefs.tvConsoleUrl)
-                hint = "例如 http://192.168.1.25:38910/xxxx"
             }
-            dialog = AlertDialog.Builder(activity)
-                .setTitle("配置局域网电视控制台地址")
-                .setView(input)
-                .setPositiveButton("保存") { _, _ ->
-                    val raw = input.text.toString().trim()
-                    val endpoint = TvCastClient.parseEndpoint(raw)
-                    if (raw.isNotEmpty() && endpoint == null) {
-                        Toast.makeText(activity, "请输入完整的电视控制台地址和令牌", Toast.LENGTH_SHORT).show()
-                        return@setPositiveButton
+            val wrap = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(10), dp(20), dp(4))
+                addView(input)
+            }
+            dialog = MobileStyle.showDialog(
+                AlertDialog.Builder(activity)
+                    .setTitle("配置局域网电视控制台地址")
+                    .setView(wrap)
+                    .setPositiveButton("保存") { _, _ ->
+                        val raw = input.text.toString().trim()
+                        val endpoint = TvCastClient.parseEndpoint(raw)
+                        if (raw.isNotEmpty() && endpoint == null) {
+                            Toast.makeText(activity, "请输入完整的电视控制台地址和令牌", Toast.LENGTH_SHORT).show()
+                            return@setPositiveButton
+                        }
+                        cast?.cancel()
+                        cast = null
+                        runtime.prefs.tvConsoleUrl = endpoint?.baseUrl.orEmpty()
+                        render()
                     }
-                    cast?.cancel()
-                    cast = null
-                    runtime.prefs.tvConsoleUrl = endpoint?.baseUrl.orEmpty()
-                    render()
-                }
-                .setNegativeButton("取消", null)
-                .show()
+                    .setNegativeButton("取消", null),
+            )
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,

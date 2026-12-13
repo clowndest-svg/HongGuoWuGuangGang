@@ -772,4 +772,71 @@ class DesktopBridgeTest {
             dir.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun smsLoginUsesPhonePassportMapsFailuresAndKeepsRetryableAttempt() {
+        val mapped = bridgeFailure(com.hongguotv.core.PhoneLogin.Failure("验证码错误（错误码 1102）", 1102, true, 0))
+        assertEquals(400, mapped.status)
+        assertEquals("SMS_FAILED", mapped.code)
+        assertTrue(mapped.payload().getBoolean("canRetryCode"))
+
+        val limited = bridgeFailure(com.hongguotv.core.PhoneLogin.Failure("操作频繁", 7, false, 90))
+        assertEquals(429, limited.status)
+        assertEquals(90, limited.payload().getInt("retrySeconds"))
+
+        val dir = Files.createTempDirectory("sms-login-test-")
+        try {
+            var verifyCalls = 0
+            var sentMobile = ""
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                val req = chain.request()
+                val res = Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                when {
+                    req.url.host == "security.snssdk.com" && req.url.encodedPath.contains("/send_code/") -> {
+                        sentMobile = req.url.queryParameter("mobile").orEmpty()
+                        res.body("""{"message":"success","data":{"mobile":"138******00","retry_time":60,"mobile_ticket":"tk1"}}""".toResponseBody())
+                    }
+                    req.url.host == "security.snssdk.com" && req.url.encodedPath.contains("/sms_login/") -> {
+                        verifyCalls++
+                        if (verifyCalls == 1) {
+                            res.body("""{"message":"error","data":{"error_code":1102,"description":"验证码错误"}}""".toResponseBody())
+                        } else {
+                            res.addHeader("Set-Cookie", "sessionid=sms-ok-sid; Path=/")
+                            res.body("""{"message":"success","data":{}}""".toResponseBody())
+                        }
+                    }
+                    req.url.encodedPath.contains("/reading/user/info/v1/") -> {
+                        res.body("""{"code":0,"data":{"biz_user_id":"u888","user_name":"桌面影迷"}}""".toResponseBody())
+                    }
+                    else -> res.body("""{"code":0,"data":{}}""".toResponseBody())
+                }
+                res.build()
+            }.build()
+            LocalState(dir).use { local ->
+                AccountApi(dir, http, local).use { api ->
+                    assertEquals("INVALID_MOBILE", assertThrows(HttpFailure::class.java) {
+                        api.smsSend(JSONObject().put("mobile", "12345"))
+                    }.code)
+
+                    val sent = api.smsSend(JSONObject().put("mobile", "138 0013-8000"))
+                    assertEquals("13800138000", sentMobile)
+                    assertEquals("138******00", sent.getString("maskedMobile"))
+                    val loginId = sent.getString("loginId")
+
+                    val wrong = assertThrows(com.hongguotv.core.PhoneLogin.Failure::class.java) {
+                        api.smsVerify(JSONObject().put("loginId", loginId).put("code", "000000"))
+                    }
+                    assertTrue(wrong.canRetryCode)
+
+                    // 验证码错误（1102）后无需重发短信，修正验证码即可完成登录。
+                    val ok = api.smsVerify(JSONObject().put("loginId", loginId).put("code", "123456"))
+                    assertTrue(ok.getBoolean("signedIn"))
+                    assertEquals("桌面影迷", ok.getJSONObject("profile").getString("nickname"))
+                    assertTrue(ok.getBoolean("deviceReady"))
+                }
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
 }

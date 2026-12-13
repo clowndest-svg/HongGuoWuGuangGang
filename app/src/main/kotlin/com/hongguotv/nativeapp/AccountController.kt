@@ -583,15 +583,22 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         error: String? = null,
         submit: (String) -> Unit,
     ) {
-        val field =
-            EditText(activity).apply {
-                isSingleLine = true
-                inputType = if (numeric) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_PHONE
-            }
+        val density = activity.resources.displayMetrics.density
+        val px = { value: Int -> (value * density).toInt() }
+        val field = TvVisual.input(
+            activity,
+            if (numeric) "输入数字" else "输入手机号",
+            if (numeric) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_PHONE,
+        )
+        val wrap = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(22), px(10), px(22), px(4))
+            addView(field)
+        }
         val builder =
             AlertDialog.Builder(activity)
                 .setTitle(title)
-                .setView(field)
+                .setView(wrap)
                 .setNegativeButton("取消", null)
                 .setPositiveButton("确认", null)
         if (error != null) builder.setMessage(error)
@@ -606,7 +613,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
 
     /**
      * 手机号与验证码放在同一个对话框里：号码输入、「获取验证码」（发送后按钮倒数读秒）、
-     * 验证码输入与登录按钮，流程与手机 App 一致，避免电视上两次弹窗来回切换。
+     * 验证码输入与登录按钮，统一采用红果暗色圆角表单规范。
      */
     private fun phone() {
         val context = activity
@@ -614,60 +621,55 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         fun px(value: Int) = (value * density).toInt()
 
         var country = "86"
-        val countryButton =
-            Button(context).apply {
-                text = "+86 ▾"
-                isAllCaps = false
-            }
-        val mobile =
-            EditText(context).apply {
-                hint = "手机号（大陆 11 位，境外不填前导 0）"
-                inputType = InputType.TYPE_CLASS_PHONE
-                isSingleLine = true
-                setTextColor(TvStyle.text)
-                setHintTextColor(TvStyle.muted)
-            }
+        val countryButton = TvVisual.button(context, "+86 ▾", primaryAction = false)
+        val mobile = TvVisual.input(
+            context,
+            "手机号（大陆 11 位，境外不填前导 0）",
+            InputType.TYPE_CLASS_PHONE,
+        )
         val mobileRow =
             LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = px(12) }
                 addView(
                     countryButton,
                     LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ),
+                    ).apply { marginEnd = px(10) },
                 )
                 addView(
                     mobile,
                     LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
                 )
             }
-        val code =
-            EditText(context).apply {
-                hint = "短信验证码"
-                inputType = InputType.TYPE_CLASS_NUMBER
-                isSingleLine = true
-                setTextColor(TvStyle.text)
-                setHintTextColor(TvStyle.muted)
-            }
-        val send =
-            Button(context).apply {
-                text = "获取验证码"
-                isAllCaps = false
-            }
+        val code = TvVisual.input(context, "4~8 位短信验证码", InputType.TYPE_CLASS_NUMBER)
+        val send = TvVisual.button(context, "获取验证码", primaryAction = false)
         val hint =
             TextView(context).apply {
-                text = "先获取验证码，再输入短信里的数字"
-                textSize = 13f
+                text = "先点击「获取验证码」，再输入短信里的数字"
+                textSize = 13.5f
                 setTextColor(TvStyle.muted)
-                setPadding(0, px(8), 0, 0)
+                background = TvStyle.shape(context, TvStyle.background, TvStyle.outline, radius = 10, borderWidthDp = 1)
+                setPadding(px(12), px(9), px(12), px(9))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = px(12) }
             }
         val row =
             LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
                 addView(
                     code,
-                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = px(10)
+                    },
                 )
                 addView(
                     send,
@@ -680,7 +682,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         val column =
             LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(px(24), px(12), px(24), 0)
+                setPadding(px(24), px(14), px(24), px(4))
                 addView(mobileRow)
                 addView(row)
                 addView(hint)
@@ -903,13 +905,12 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     ) {
         val density = context.resources.displayMetrics.density
         fun px(value: Int) = (value * density).toInt()
-        val search =
-            EditText(context).apply {
-                hint = "输入国家/地区名称或区号筛选"
-                isSingleLine = true
-                setTextColor(TvStyle.text)
-                setHintTextColor(TvStyle.muted)
-            }
+        val search = TvVisual.input(context, "输入国家/地区名称或区号筛选").apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = px(8) }
+        }
         val list = ListView(context)
         fun label(rows: List<CountryCode>) = rows.map { "${it.name}  +${it.code}" }
         fun themedAdapter(rows: List<CountryCode>) =
@@ -1032,29 +1033,36 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                     toast("登录二维码无法显示，请重试")
                     return@task
                 }
-                val size = (300 * activity.resources.displayMetrics.density).toInt()
+                val size = (280 * activity.resources.displayMetrics.density).toInt()
+                val d = activity.resources.displayMetrics.density
                 val image =
                     android.widget.ImageView(activity).apply {
                         setImageBitmap(bitmap)
                         adjustViewBounds = true
-                        setBackgroundColor(android.graphics.Color.WHITE)
                         layoutParams =
-                            android.widget.LinearLayout.LayoutParams(size, size).apply {
-                                gravity = android.view.Gravity.CENTER_HORIZONTAL
-                            }
+                            android.widget.LinearLayout.LayoutParams(size, size)
                     }
+                val qrFrame = android.widget.LinearLayout(activity).apply {
+                    background = TvStyle.shape(activity, android.graphics.Color.WHITE, radius = 14)
+                    setPadding((12 * d).toInt(), (12 * d).toInt(), (12 * d).toInt(), (12 * d).toInt())
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { gravity = android.view.Gravity.CENTER_HORIZONTAL }
+                    addView(image)
+                }
                 val panel =
                     android.widget.LinearLayout(activity).apply {
                         orientation = android.widget.LinearLayout.VERTICAL
-                        setPadding(24, 16, 24, 16)
-                        addView(image)
+                        setPadding((24 * d).toInt(), (16 * d).toInt(), (24 * d).toInt(), (12 * d).toInt())
+                        addView(qrFrame)
                         addView(
                             android.widget.TextView(activity).apply {
                                 text = "用手机红果 App：我的 → 右上角菜单 → 扫一扫\n扫码后请在手机确认登录"
-                                textSize = 18f
-                                setTextColor(TvStyle.text)
+                                textSize = 16f
+                                setTextColor(TvStyle.muted)
                                 gravity = android.view.Gravity.CENTER
-                                setPadding(0, 12, 0, 0)
+                                setPadding(0, (14 * d).toInt(), 0, 0)
                             }
                         )
                     }

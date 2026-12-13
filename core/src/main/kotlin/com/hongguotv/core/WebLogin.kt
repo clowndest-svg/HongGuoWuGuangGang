@@ -237,7 +237,7 @@ class WebLogin(http: OkHttpClient) {
 
         internal fun mix(value: String) =
             value.toByteArray(Charsets.UTF_8).joinToString("") {
-                ((it.toInt() and 255) xor 5).toString(16)
+                ((it.toInt() and 255) xor 5).toString(16).padStart(2, '0')
             }
     }
 }

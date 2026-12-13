@@ -32,8 +32,17 @@ internal class TvSearchPanel(
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
             setText(initial)
             setSelection(text.length)
-            background = TvStyle.shape(context, TvStyle.surface, TvStyle.outline)
+            background = TvStyle.shape(context, TvStyle.surface, TvStyle.outline, radius = 10, borderWidthDp = 1)
             setPadding(dp(14), 0, dp(12), 0)
+            setOnFocusChangeListener { _, focused ->
+                background = TvStyle.shape(
+                    context,
+                    if (focused) TvStyle.raised else TvStyle.surface,
+                    if (focused) TvStyle.accent else TvStyle.outline,
+                    radius = 10,
+                    borderWidthDp = if (focused) 2 else 1,
+                )
+            }
         }
     data class EditState(val draft: String, val words: List<String>, val word: Int, val recent: Int, val key: Int)
     private var lastKey = 0

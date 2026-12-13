@@ -212,12 +212,13 @@ internal class MobileAppUpdater(
         if (!foreground) return
         activeDialog?.dismiss()
         val notes = update.notes.ifBlank { "包含清晰度提升、扩展功能优化与稳定性改进。" }
-        activeDialog = AlertDialog.Builder(activity)
-            .setTitle("发现新版本 v${update.versionName}")
-            .setMessage("大小：${"%.2f".format(update.size / 1024.0 / 1024.0)} MB\n\n$notes")
-            .setPositiveButton("立即下载安装") { _, _ -> downloadAndInstall(update) }
-            .setNegativeButton("稍后再说", null)
-            .show()
+        activeDialog = MobileStyle.showDialog(
+            AlertDialog.Builder(activity)
+                .setTitle("发现新版本 v${update.versionName}")
+                .setMessage("大小：${"%.2f".format(update.size / 1024.0 / 1024.0)} MB\n\n$notes")
+                .setPositiveButton("立即下载安装") { _, _ -> downloadAndInstall(update) }
+                .setNegativeButton("稍后再说", null),
+        )
     }
 
     fun downloadAndInstall(update: AppUpdate) {
@@ -271,21 +272,22 @@ internal class MobileAppUpdater(
         if (!foreground || verified == null || verified !== availableUpdate) return
         deferred = false
         if (Build.VERSION.SDK_INT >= 26 && !activity.packageManager.canRequestPackageInstalls()) {
-            activeDialog = AlertDialog.Builder(activity)
-                .setTitle("需要开启安装权限")
-                .setMessage("请在系统设置中允许「红果短剧」安装未知应用，授权后将自动继续升级。")
-                .setPositiveButton("去开启") { _, _ ->
-                    if (!foreground) return@setPositiveButton
-                    pendingInstallPermission = true
-                    val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}"))
-                    runCatching { activity.startActivity(intent) }
-                        .onFailure {
-                            pendingInstallPermission = false
-                            updateStatus("无法打开安装权限页面，请手动前往系统设置，为红果短剧开启「安装未知应用」权限后重试")
-                        }
-                }
-                .setNegativeButton("取消") { _, _ -> pendingInstallPermission = false }
-                .show()
+            activeDialog = MobileStyle.showDialog(
+                AlertDialog.Builder(activity)
+                    .setTitle("需要开启安装权限")
+                    .setMessage("请在系统设置中允许「红果短剧」安装未知应用，授权后将自动继续升级。")
+                    .setPositiveButton("去开启") { _, _ ->
+                        if (!foreground) return@setPositiveButton
+                        pendingInstallPermission = true
+                        val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}"))
+                        runCatching { activity.startActivity(intent) }
+                            .onFailure {
+                                pendingInstallPermission = false
+                                updateStatus("无法打开安装权限页面，请手动前往系统设置，为红果短剧开启「安装未知应用」权限后重试")
+                            }
+                    }
+                    .setNegativeButton("取消") { _, _ -> pendingInstallPermission = false },
+            )
             return
         }
         runCatching {
@@ -330,10 +332,11 @@ internal class MobileAppUpdater(
     private fun showInfo(title: String, message: String) {
         if (!foreground) return
         activeDialog?.dismiss()
-        activeDialog = AlertDialog.Builder(activity)
-            .setTitle(title)
-            .setMessage(message)
-            .setPositiveButton("知道了", null)
-            .show()
+        activeDialog = MobileStyle.showDialog(
+            AlertDialog.Builder(activity)
+                .setTitle(title)
+                .setMessage(message)
+                .setPositiveButton("知道了", null),
+        )
     }
 }

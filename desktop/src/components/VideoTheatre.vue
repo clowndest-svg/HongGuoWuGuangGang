@@ -52,13 +52,24 @@
     </div>
 
     <div v-if="subtitleVisible && subtitleText" class="subtitle">{{ subtitleText }}</div>
-    <!-- 定时弹幕叠加层 -->
-    <div v-if="danmakuEnabled" class="danmaku-layer">
+    <!-- 定时弹幕叠加层（全屏自适应字号、高清描边、防碰撞分轨） -->
+    <div
+      v-if="danmakuEnabled"
+      ref="danmakuLayerRef"
+      class="danmaku-layer"
+      :class="'danmaku-style-' + danmakuPrefs.style"
+    >
       <div
         v-for="item in activeDanmaku"
         :key="item.uid"
         class="danmaku-item"
-        :style="{ top: `${18 + item.lane * 30}px`, animationPlayState: isPlaying && !isBuffering ? 'running' : 'paused', animationDuration: (6 / activeSpeed) + 's' }"
+        :style="{
+          top: `${item.topPx}px`,
+          fontSize: `${item.fontSizePx}px`,
+          opacity: danmakuPrefs.opacity,
+          animationPlayState: isPlaying && !isBuffering ? 'running' : 'paused',
+          animationDuration: `${item.durationSec}s`,
+        }"
         @animationend="removeComment(item.uid)"
       >
         {{ item.text }}
@@ -153,6 +164,76 @@
         </div>
       </div>
 
+      <!-- 弹幕显示设置浮层（窗口与全屏均可直接调整） -->
+      <div v-if="danmakuMenuOpen" class="danmaku-drawer card" @click.stop>
+        <div class="ep-drawer-head">
+          <span>弹幕显示设置</span>
+          <button type="button" class="win-btn" @click="danmakuMenuOpen = false">✕</button>
+        </div>
+        <div class="dm-setting-row">
+          <span class="dm-setting-label">弹幕开关</span>
+          <div class="dm-setting-opts">
+            <button class="chip" :class="{ active: danmakuEnabled }" @click="emit('update:danmakuEnabled', true)">开启</button>
+            <button class="chip" :class="{ active: !danmakuEnabled }" @click="emit('update:danmakuEnabled', false)">关闭</button>
+          </div>
+        </div>
+        <div class="dm-setting-row">
+          <span class="dm-setting-label">字号大小</span>
+          <div class="dm-setting-opts">
+            <button
+              v-for="opt in dmSizeOpts"
+              :key="opt.id"
+              class="chip"
+              :class="{ active: danmakuPrefs.size === opt.id }"
+              @click="danmakuPrefs.size = opt.id"
+            >{{ opt.label }}</button>
+          </div>
+        </div>
+        <div class="dm-setting-row">
+          <span class="dm-setting-label">滚动速度</span>
+          <div class="dm-setting-opts">
+            <button
+              v-for="opt in dmSpeedOpts"
+              :key="opt.id"
+              class="chip"
+              :class="{ active: danmakuPrefs.speed === opt.id }"
+              @click="danmakuPrefs.speed = opt.id"
+            >{{ opt.label }}</button>
+          </div>
+        </div>
+        <div class="dm-setting-row">
+          <span class="dm-setting-label">显示区域</span>
+          <div class="dm-setting-opts">
+            <button
+              v-for="opt in dmAreaOpts"
+              :key="opt.id"
+              class="chip"
+              :class="{ active: danmakuPrefs.area === opt.id }"
+              @click="danmakuPrefs.area = opt.id"
+            >{{ opt.label }}</button>
+          </div>
+        </div>
+        <div class="dm-setting-row">
+          <span class="dm-setting-label">不透明度</span>
+          <div class="dm-setting-opts">
+            <button
+              v-for="op in [0.55, 0.75, 0.92, 1]"
+              :key="op"
+              class="chip"
+              :class="{ active: Math.abs(danmakuPrefs.opacity - op) < 0.02 }"
+              @click="danmakuPrefs.opacity = op"
+            >{{ Math.round(op * 100) }}%</button>
+          </div>
+        </div>
+        <div class="dm-setting-row">
+          <span class="dm-setting-label">清晰样式</span>
+          <div class="dm-setting-opts">
+            <button class="chip" :class="{ active: danmakuPrefs.style === 'outline' }" @click="danmakuPrefs.style = 'outline'">粗黑描边</button>
+            <button class="chip" :class="{ active: danmakuPrefs.style === 'pill' }" @click="danmakuPrefs.style = 'pill'">暗底衬框</button>
+          </div>
+        </div>
+      </div>
+
       <div
         v-if="hoverPreview.visible && thumbs"
         class="thumb-preview"
@@ -199,6 +280,14 @@
           <label class="btn">字幕<input hidden type="file" accept=".vtt,text/vtt" @change="loadVtt" /></label>
           <button v-if="cues.length" class="btn" @click="subtitleVisible = !subtitleVisible">{{ subtitleVisible ? '隐藏字幕' : '显示字幕' }}</button>
           <button class="btn" @click="cycleSpeed">倍速 {{ activeSpeed }}×</button>
+          <button
+            class="btn"
+            :class="{ 'btn-primary': danmakuMenuOpen }"
+            title="调整弹幕开关、字号、速度与清晰样式"
+            @click.stop="toggleDanmakuMenu"
+          >
+            弹幕{{ danmakuEnabled ? '' : '(关)' }}
+          </button>
           <button class="btn" @click="cycleCas">CAS {{ casLabel }}</button>
           <button class="btn" @click="cycleAudio">人声 {{ audioLabel }}</button>
           <button class="btn" @click="emit('addBookmark', Math.floor(effectiveCurrentTime * 1000), streamId)">书签</button>
@@ -242,6 +331,17 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { bridgeApi, BridgeError, clampOffset, completedPlayback, danmakuIndex } from '../api/bridge';
 import type { DanmakuItem, VideoThumbsInfo, OpenedPlaySession } from '../api/bridge';
 import { AudioBoostLevel, CasLevel, VideoEffectPipeline } from '../composables/useWebGlCas';
+import {
+  DanmakuLaneScheduler,
+  loadDanmakuPrefs,
+  resolveDanmakuMetrics,
+  saveDanmakuPrefs,
+  type DanmakuAreaPreset,
+  type DanmakuPrefs,
+  type DanmakuSizePreset,
+  type DanmakuSpeedPreset,
+  type ScheduledComment,
+} from '../composables/danmakuScheduler';
 
 const props = defineProps<{
   streamId: string;
@@ -278,6 +378,7 @@ const emit = defineEmits<{
   (e: 'selectEpisode', index: number): void;
   (e: 'update:casLevel', v: CasLevel): void;
   (e: 'update:audioLevel', v: AudioBoostLevel): void;
+  (e: 'update:danmakuEnabled', v: boolean): void;
   (e: 'update:speed', v: number): void;
   (e: 'update:locked', v: boolean): void;
   (e: 'toggleFullscreen'): void;
@@ -294,6 +395,7 @@ const containerRef = ref<HTMLDivElement | null>(null);
 const videoRef = ref<HTMLVideoElement | null>(null);
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const progressRef = ref<HTMLDivElement | null>(null);
+const danmakuLayerRef = ref<HTMLDivElement | null>(null);
 
 let pipeline = new VideoEffectPipeline();
 const isPlaying = ref(false);
@@ -336,12 +438,12 @@ let lockHintTimer = 0;
 
 function scheduleControlsHide(delayMs = 3200) {
   clearTimeout(controlsHideTimer);
-  if (props.locked || !isPlaying.value || isBuffering.value || videoErrorText.value || episodeDrawerOpen.value || props.blocked) {
+  if (props.locked || !isPlaying.value || isBuffering.value || videoErrorText.value || episodeDrawerOpen.value || danmakuMenuOpen.value || props.blocked) {
     controlsVisible.value = true;
     return;
   }
   controlsHideTimer = window.setTimeout(() => {
-    if (isPlaying.value && !isBuffering.value && !videoErrorText.value && !episodeDrawerOpen.value && !props.locked) {
+    if (isPlaying.value && !isBuffering.value && !videoErrorText.value && !episodeDrawerOpen.value && !danmakuMenuOpen.value && !props.locked) {
       controlsVisible.value = false;
     }
   }, delayMs);
@@ -373,6 +475,7 @@ function toggleLock() {
   emit('update:locked', next);
   if (next) {
     episodeDrawerOpen.value = false;
+    danmakuMenuOpen.value = false;
     hoverPreview.visible = false;
     releaseBoost();
     bumpLockHud(false);
@@ -388,6 +491,7 @@ function toggleLock() {
 watch(() => props.locked, (isLocked) => {
   if (isLocked) {
     episodeDrawerOpen.value = false;
+    danmakuMenuOpen.value = false;
     hoverPreview.visible = false;
     releaseBoost();
     bumpLockHud(false);
@@ -419,6 +523,7 @@ const visibleDrawerIndices = computed(() => {
 });
 function toggleEpisodeDrawer() {
   if (props.locked) return;
+  danmakuMenuOpen.value = false;
   episodeDrawerOpen.value = !episodeDrawerOpen.value;
   if (episodeDrawerOpen.value) {
     drawerPage.value = Math.max(0, Math.floor(props.episodeIndex / DRAWER_PAGE_SIZE));
@@ -426,6 +531,13 @@ function toggleEpisodeDrawer() {
   } else {
     scheduleControlsHide(3200);
   }
+}
+function toggleDanmakuMenu() {
+  if (props.locked) return;
+  episodeDrawerOpen.value = false;
+  danmakuMenuOpen.value = !danmakuMenuOpen.value;
+  if (danmakuMenuOpen.value) wakeControls(true);
+  else scheduleControlsHide(3200);
 }
 function chooseEpisodeFromDrawer(idx: number) {
   episodeDrawerOpen.value = false;
@@ -465,21 +577,52 @@ async function loadVtt(event: Event) {
 
 const hoverPreview = reactive({ visible: false, sec: 0, xPx: 0 });
 
-interface FloatingDanmaku {
-  uid: string;
-  text: string;
-  lane: number;
+const danmakuPrefs = reactive<DanmakuPrefs>(loadDanmakuPrefs());
+const danmakuMenuOpen = ref(false);
+const dmSizeOpts: Array<{ id: DanmakuSizePreset; label: string }> = [
+  { id: 'sm', label: '标准' },
+  { id: 'md', label: '清晰' },
+  { id: 'lg', label: '大号' },
+];
+const dmSpeedOpts: Array<{ id: DanmakuSpeedPreset; label: string }> = [
+  { id: 'slow', label: '舒缓' },
+  { id: 'normal', label: '适中' },
+  { id: 'fast', label: '较快' },
+];
+const dmAreaOpts: Array<{ id: DanmakuAreaPreset; label: string }> = [
+  { id: 'quarter', label: '顶部' },
+  { id: 'half', label: '半屏' },
+  { id: 'full', label: '全屏' },
+];
+const viewportSize = reactive({ w: 960, h: 540 });
+const danmakuMetrics = computed(() =>
+  resolveDanmakuMetrics(viewportSize.w, viewportSize.h, Boolean(props.isFullscreen), danmakuPrefs),
+);
+const activeDanmaku = ref<ScheduledComment[]>([]);
+const danmakuScheduler = new DanmakuLaneScheduler();
+let cursor = 0;
+let measureCtx: CanvasRenderingContext2D | null = null;
+function measureDanmakuWidth(text: string, fontSizePx: number): number {
+  if (!measureCtx && typeof document !== 'undefined') {
+    measureCtx = document.createElement('canvas').getContext('2d');
+  }
+  if (!measureCtx) return text.length * fontSizePx;
+  measureCtx.font = `700 ${fontSizePx}px "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif`;
+  return measureCtx.measureText(text).width + (danmakuPrefs.style === 'pill' ? 22 : 6);
 }
-const activeDanmaku = ref<FloatingDanmaku[]>([]);
-let cursor = 0, lane = 0;
 function resetComments() {
   activeDanmaku.value = [];
+  danmakuScheduler.reset();
   cursor = danmakuIndex(props.danmaku, effectiveCurrentTime.value * 1000 - 300);
 }
 function removeComment(id: string) {
   const index = activeDanmaku.value.findIndex(row => row.uid === id);
   if (index >= 0) activeDanmaku.value.splice(index, 1);
 }
+watch(danmakuPrefs, (val) => {
+  saveDanmakuPrefs({ ...val });
+  resetComments();
+}, { deep: true });
 let lastKeyDownRightAt = 0;
 
 const effectivePlayUrl = computed(() => {
@@ -762,10 +905,20 @@ function onTimeUpdate(ev: Event) {
     else if (!checkingOutro) void confirmOutro();
   }
   if (!props.danmakuEnabled) return;
+  const metrics = danmakuMetrics.value;
   while (cursor < props.danmaku.length && props.danmaku[cursor].timeMS <= ms + 200) {
     const d = props.danmaku[cursor++];
-    if (d.timeMS >= ms - 800 && activeDanmaku.value.length < 16)
-      activeDanmaku.value.push({ uid: d.id, text: d.text, lane: lane++ % 4 });
+    if (d.timeMS >= ms - 600 && activeDanmaku.value.length < 28) {
+      const scheduled = danmakuScheduler.schedule(
+        d,
+        ms,
+        viewportSize.w,
+        metrics,
+        measureDanmakuWidth,
+        activeSpeed.value,
+      );
+      if (scheduled) activeDanmaku.value.push(scheduled);
+    }
   }
 }
 
@@ -850,8 +1003,9 @@ function surfaceClick() {
     bumpLockHud(true);
     return;
   }
-  if (episodeDrawerOpen.value) {
+  if (episodeDrawerOpen.value || danmakuMenuOpen.value) {
     episodeDrawerOpen.value = false;
+    danmakuMenuOpen.value = false;
     scheduleControlsHide(3200);
     return;
   }
@@ -870,11 +1024,11 @@ function surfaceDoubleClick() {
 
 function interactive(ev: Event) {
   return props.blocked || (ev.target instanceof Element &&
-    !!ev.target.closest('input,button,select,textarea,a,label,[contenteditable],[role=dialog],.episode-drawer'));
+    !!ev.target.closest('input,button,select,textarea,a,label,[contenteditable],[role=dialog],.episode-drawer,.danmaku-drawer'));
 }
 
 function onWheel(ev: WheelEvent) {
-  if (props.locked || episodeDrawerOpen.value) return;
+  if (props.locked || episodeDrawerOpen.value || danmakuMenuOpen.value) return;
   const now = performance.now();
   if (interactive(ev) || now - lastWheel < 700) return;
   if (now - wheelAt > 180) wheelDelta = 0;
@@ -917,8 +1071,9 @@ function onKeyDown(ev: KeyboardEvent) {
     return;
   }
   if (props.locked) return;
-  if (ev.code === 'Escape' && episodeDrawerOpen.value) {
+  if (ev.code === 'Escape' && (episodeDrawerOpen.value || danmakuMenuOpen.value)) {
     episodeDrawerOpen.value = false;
+    danmakuMenuOpen.value = false;
     scheduleControlsHide(3200);
     ev.preventDefault();
     return;
@@ -958,18 +1113,39 @@ function visibility() {
   lastFrame = performance.now();
   driftStart = 0;
 }
+let layerObserver: ResizeObserver | null = null;
+function syncLayerViewport() {
+  const el = danmakuLayerRef.value ?? containerRef.value;
+  if (!el) return;
+  const rect = el.getBoundingClientRect();
+  if (rect.width > 0 && rect.height > 0) {
+    viewportSize.w = rect.width;
+    viewportSize.h = rect.height;
+  }
+}
+watch(() => props.isFullscreen, () => {
+  window.setTimeout(syncLayerViewport, 60);
+});
+
 onMounted(() => {
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('blur', releaseBoost);
   window.addEventListener('focusin', releaseBoost);
   document.addEventListener('visibilitychange', visibility);
+  syncLayerViewport();
+  if (typeof ResizeObserver !== 'undefined' && containerRef.value) {
+    layerObserver = new ResizeObserver(syncLayerViewport);
+    layerObserver.observe(containerRef.value);
+  }
   monitorFrames();
   watchdog = window.setInterval(() => void checkPlayback('watch'), 1000);
 });
 
 onBeforeUnmount(() => {
   disposed = true;
+  layerObserver?.disconnect();
+  layerObserver = null;
   window.removeEventListener('keydown', onKeyDown);
   window.removeEventListener('keyup', onKeyUp);
   window.removeEventListener('blur', releaseBoost);
@@ -1018,6 +1194,8 @@ onBeforeUnmount(() => {
   inset: 0;
   pointer-events: none;
   overflow: hidden;
+  z-index: 4;
+  container-type: inline-size;
 }
 .subtitle {
   position: absolute;
@@ -1030,19 +1208,37 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 @keyframes fly {
-  from { transform: translateX(0); }
-  to { transform: translateX(calc(-100cqw - 100%)); }
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(calc(-100cqw - 100%), 0, 0); }
 }
-.danmaku-layer { container-type: inline-size; }
 .danmaku-item {
   left: 100%;
-  animation: fly 6s linear forwards;
+  animation: fly 9s linear forwards;
   position: absolute;
   color: #fff;
-  font-size: 16px;
-  font-weight: 500;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
   white-space: nowrap;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+  will-change: transform;
+  user-select: none;
+}
+.danmaku-style-outline .danmaku-item {
+  -webkit-text-stroke: 1.25px rgba(0, 0, 0, 0.92);
+  paint-order: stroke fill;
+  text-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.98),
+    0 2px 6px rgba(0, 0, 0, 0.92),
+    -1px 0 2px rgba(0, 0, 0, 0.88),
+    1px 0 2px rgba(0, 0, 0, 0.88);
+}
+.danmaku-style-pill .danmaku-item {
+  background: rgba(8, 10, 16, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  padding: 2px 11px;
+  border-radius: 999px;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
 }
 .top-overlay {
   position: absolute;
@@ -1127,9 +1323,40 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  background: rgba(16, 19, 28, 0.96);
-  backdrop-filter: blur(10px);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  background: rgba(20, 23, 32, 0.96);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+}
+.danmaku-drawer {
+  position: absolute;
+  right: 16px;
+  bottom: 74px;
+  width: min(360px, calc(100% - 32px));
+  z-index: 11;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: rgba(20, 23, 32, 0.96);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+}
+.dm-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.dm-setting-label {
+  font-size: 12px;
+  color: var(--text-sub);
+  white-space: nowrap;
+}
+.dm-setting-opts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
 }
 .ep-drawer-head {
   display: flex;

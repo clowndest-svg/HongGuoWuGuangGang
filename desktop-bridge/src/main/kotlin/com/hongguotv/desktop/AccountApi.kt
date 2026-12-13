@@ -6,6 +6,7 @@ import com.hongguotv.core.CloudAccountClient
 import com.hongguotv.core.CloudProfile
 import com.hongguotv.core.CloudProgress
 import com.hongguotv.core.CloudReservation
+import com.hongguotv.core.PhoneLogin
 import com.hongguotv.core.RelatedWork
 import com.hongguotv.core.RequestScope
 import com.hongguotv.core.WebLogin
@@ -39,14 +40,31 @@ internal class AccountApi(
         chain.call().timeout().deadlineNanoTime(limit)
         chain.proceed(chain.request())
     }.build()
+    private val phoneDispatcher = okhttp3.Dispatcher()
+    // 官方 App Passport 短信通道需启用默认重定向，避免被 WebLogin 的无重定向限制干扰。
+    private val phoneHttp = accountHttp.newBuilder()
+        .dispatcher(phoneDispatcher)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+    private val phoneRetryGate = PhoneLogin.RetryGate()
     private val client = CloudAccountClient(accountHttp)
 
     @Volatile private var currentCredentials: AccountCredentials? = loadSaved()
     @Volatile private var currentProfile: CloudProfile? = null
-    private class Attempt(val login: WebLogin, val qr: Boolean) {
+    private class Attempt(
+        val webLogin: WebLogin?,
+        val phoneLogin: PhoneLogin?,
+        val qr: Boolean,
+        private val onPhoneCancel: () -> Unit,
+    ) {
         val id = newToken()
         var busy = true
         var expires = Long.MAX_VALUE
+        fun cancel() {
+            webLogin?.cancel()
+            if (phoneLogin != null) onPhoneCancel()
+        }
     }
     private var activeLogin: Attempt? = null
     private var smsAfter = 0L
@@ -88,11 +106,23 @@ internal class AccountApi(
 
     @Synchronized
     private fun begin(qr: Boolean): Attempt {
-        if (!qr && System.nanoTime() < smsAfter) throw HttpFailure(429, "请稍后重新发送验证码", "SMS_WAIT")
+        if (!qr) {
+            val now = System.nanoTime()
+            val localLeft = if (now < smsAfter) ((smsAfter - now + 999_999_999L) / 1_000_000_000L).toInt() else 0
+            val waitSeconds = maxOf(localLeft, phoneRetryGate.remainingSeconds())
+            if (waitSeconds > 0) {
+                throw HttpFailure(429, "请 ${waitSeconds} 秒后重试发送验证码", "SMS_WAIT", retrySeconds = waitSeconds)
+            }
+        }
         if (!qr && activeLogin?.let { !it.qr && it.busy } == true)
             throw HttpFailure(409, "短信请求正在处理", "LOGIN_BUSY")
-        activeLogin?.login?.cancel()
-        return Attempt(WebLogin(accountHttp), qr).also { activeLogin = it }
+        activeLogin?.cancel()
+        val attempt = if (qr) {
+            Attempt(WebLogin(accountHttp), null, true) { phoneDispatcher.cancelAll() }
+        } else {
+            Attempt(null, PhoneLogin(phoneHttp, phoneRetryGate), false) { phoneDispatcher.cancelAll() }
+        }
+        return attempt.also { activeLogin = it }
     }
 
     private fun checkAttempt(attempt: Attempt) {
@@ -114,7 +144,7 @@ internal class AccountApi(
     fun qrStart(): JSONObject {
         val attempt = begin(true)
         try {
-            val qr = attempt.login.qr()
+            val qr = attempt.webLogin!!.qr()
             val dataUrl = "data:image/png;base64," + Base64.getEncoder().encodeToString(qr.image)
             synchronized(this) {
                 checkAttempt(attempt)
@@ -131,7 +161,8 @@ internal class AccountApi(
     fun qrPoll(id: String? = null): JSONObject {
         val attempt = acquire(true, id)
         try {
-            if (attempt.login.poll()) return bindAndSave(attempt, attempt.login.credentials())
+            val web = attempt.webLogin ?: throw HttpFailure(409, "请重新发起扫码登录", "STALE_LOGIN")
+            if (web.poll()) return bindAndSave(attempt, web.credentials())
             synchronized(this) { checkAttempt(attempt) }
             return json("signedIn" to false)
         } finally {
@@ -140,17 +171,32 @@ internal class AccountApi(
     }
 
     fun smsSend(body: JSONObject): JSONObject {
-        val mobile = body.getString("mobile").trim()
-        require(mobile.matches(Regex("[+0-9 -]{6,24}")))
+        val rawMobile = body.optString("mobile", "").trim()
+        val normalized = try {
+            PhoneLogin.parse(rawMobile)
+        } catch (e: IllegalArgumentException) {
+            throw HttpFailure(400, e.message ?: "请输入正确的手机号", "INVALID_MOBILE")
+        }
         val attempt = begin(false)
         try {
-            val sent = attempt.login.send(mobile)
+            val sent = attempt.phoneLogin!!.send(normalized)
             synchronized(this) {
                 checkAttempt(attempt)
                 smsAfter = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(sent.retrySeconds.toLong())
                 attempt.busy = false
             }
             return json("maskedMobile" to sent.maskedMobile, "retrySeconds" to sent.retrySeconds, "loginId" to attempt.id)
+        } catch (failure: PhoneLogin.Failure) {
+            if (failure.retrySeconds > 0) {
+                synchronized(this) {
+                    smsAfter = maxOf(
+                        smsAfter,
+                        System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(failure.retrySeconds.toLong()),
+                    )
+                }
+            }
+            cancelLogin(attempt.id)
+            throw failure
         } catch (failure: Exception) {
             cancelLogin(attempt.id)
             throw failure
@@ -158,11 +204,27 @@ internal class AccountApi(
     }
 
     fun smsVerify(body: JSONObject): JSONObject {
-        val code = body.getString("code").trim()
-        require(code.matches(Regex("[0-9]{4,8}")))
+        val code = body.optString("code", "").trim()
+        if (!code.matches(Regex("[0-9]{4,8}"))) {
+            throw HttpFailure(400, "请输入 4—8 位短信验证码", "INVALID_CODE")
+        }
         val attempt = acquire(false, body.optString("loginId").takeIf { it.isNotBlank() })
         try {
-            return bindAndSave(attempt, attempt.login.verify(code))
+            val phone = attempt.phoneLogin ?: throw HttpFailure(409, "请先发送短信验证码", "STALE_LOGIN")
+            return bindAndSave(attempt, phone.verify(code))
+        } catch (failure: PhoneLogin.Failure) {
+            synchronized(this) {
+                if (failure.retrySeconds > 0) {
+                    smsAfter = maxOf(
+                        smsAfter,
+                        System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(failure.retrySeconds.toLong()),
+                    )
+                }
+                if (!failure.canRetryCode && activeLogin === attempt) {
+                    activeLogin = null
+                }
+            }
+            throw failure
         } finally {
             synchronized(this) { attempt.busy = false }
         }
@@ -171,7 +233,7 @@ internal class AccountApi(
     @Synchronized
     fun cancelLogin(id: String? = null): JSONObject {
         if (id == null || activeLogin?.id == id) {
-            activeLogin?.login?.cancel()
+            activeLogin?.cancel()
             activeLogin = null
         }
         return json("ok" to true)
@@ -342,6 +404,7 @@ internal class AccountApi(
 
     override fun close() {
         cancelLogin()
+        phoneDispatcher.cancelAll()
         cloudPool.shutdownNow()
     }
 }

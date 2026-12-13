@@ -845,35 +845,54 @@ internal class MobileSeekPreview(private val http: OkHttpClient) {
     }
 }
 
-/** 轻量 4 轨道定时弹幕视图。 */
+/** 清晰防重叠描边滚动弹幕视图（支持横竖屏等速与安全边距）。 */
 internal class MobileDanmakuView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
 ) : View(context, attrs) {
     data class Item(val id: String, val text: String, val timeMs: Long)
 
-    private data class ActiveLaneItem(val text: String, val startMs: Long, val lane: Int, val width: Float)
+    private data class ActiveLaneItem(
+        val text: String,
+        val startMs: Long,
+        val lane: Int,
+        val width: Float,
+        val travelMs: Long,
+    )
 
     private val items = mutableListOf<Item>()
     private var cursor = 0
     private val active = mutableListOf<ActiveLaneItem>()
     private var enabledFlag = true
     private var lastPosMs = 0L
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         color = Color.WHITE
+        alpha = 238
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
         textSize = MobileStyle.dp(context, 15).toFloat()
-        setShadowLayer(4f, 1.5f, 1.5f, 0xCC000000.toInt())
     }
+    private val outlinePaint = Paint(fillPaint).apply {
+        color = 0xE6000000.toInt()
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = MobileStyle.dp(context, 3).toFloat()
+    }
+    private val recentTexts = mutableMapOf<String, Long>()
 
     fun setDanmakuEnabled(enable: Boolean) {
         enabledFlag = enable
-        if (!enable) active.clear()
+        if (!enable) {
+            active.clear()
+            recentTexts.clear()
+        }
         invalidate()
     }
 
     fun setItems(newItems: List<Item>) {
         items.clear()
         active.clear()
+        recentTexts.clear()
         lastPosMs = 0L
         cursor = 0
         appendItems(newItems)
@@ -901,20 +920,41 @@ internal class MobileDanmakuView @JvmOverloads constructor(
         return lo
     }
 
+    private fun laneCountForCanvas(): Int = if (width > height) 5 else 4
+
+    private fun speedPxPerMs(): Float = MobileStyle.dp(context, 128).coerceAtLeast(120) / 1000f
+
     fun updateTime(positionMs: Long) {
         if (!enabledFlag) return
         if (positionMs < lastPosMs - 300L || positionMs - lastPosMs > 1500L) {
             cursor = lowerBound(positionMs - 300L)
             active.clear()
+            recentTexts.clear()
             invalidate()
         }
         lastPosMs = positionMs
-        val removed = active.removeAll { positionMs - it.startMs > 6500L }
+        val removed = active.removeAll { positionMs - it.startMs > it.travelMs }
+        recentTexts.entries.removeAll { it.value <= positionMs }
+        val w = width.toFloat().coerceAtLeast(MobileStyle.dp(context, 320).toFloat())
+        val speed = speedPxPerMs()
+        val gapPx = MobileStyle.dp(context, 24).toFloat()
+        val lanes = laneCountForCanvas()
         while (cursor < items.size && items[cursor].timeMs <= positionMs + 100L) {
             val item = items[cursor++]
             if (item.timeMs < positionMs - 300L) continue
-            val lane = (0 until 4).firstOrNull { l -> active.none { it.lane == l && positionMs - it.startMs < 1400L } } ?: continue
-            active += ActiveLaneItem(item.text, positionMs, lane, paint.measureText(item.text))
+            val clean = item.text.trim()
+            if (clean.isEmpty() || recentTexts.containsKey(clean)) continue
+            val tw = fillPaint.measureText(clean)
+            val lane = (0 until lanes).firstOrNull { l ->
+                active.none { prev ->
+                    if (prev.lane != l) return@none false
+                    val prevMoved = (positionMs - prev.startMs).coerceAtLeast(0L) * speed
+                    prevMoved < prev.width + gapPx
+                }
+            } ?: continue
+            val travelMs = ((w + tw) / speed).toLong().coerceIn(4500L, 16000L)
+            recentTexts[clean] = positionMs + 4500L
+            active += ActiveLaneItem(clean, positionMs, lane, tw, travelMs)
         }
         if (removed || active.isNotEmpty()) invalidate()
     }
@@ -923,14 +963,15 @@ internal class MobileDanmakuView @JvmOverloads constructor(
         super.onDraw(canvas)
         if (!enabledFlag || active.isEmpty() || width <= 0) return
         val laneH = MobileStyle.dp(context, 28)
-        val topPad = MobileStyle.dp(context, 18)
+        val topPad = if (width > height) MobileStyle.dp(context, 44) else MobileStyle.dp(context, 22)
         val w = width.toFloat()
         for (entry in active) {
-            val elapsed = (lastPosMs - entry.startMs).coerceIn(0L, 6500L)
+            val elapsed = (lastPosMs - entry.startMs).coerceIn(0L, entry.travelMs)
             val tw = entry.width
-            val x = w - (w + tw) * (elapsed / 6500f)
-            val y = topPad + entry.lane * laneH + paint.textSize
-            canvas.drawText(entry.text, x, y, paint)
+            val x = w - (w + tw) * (elapsed / entry.travelMs.toFloat())
+            val y = topPad + entry.lane * laneH + fillPaint.textSize
+            canvas.drawText(entry.text, x, y, outlinePaint)
+            canvas.drawText(entry.text, x, y, fillPaint)
         }
     }
 }

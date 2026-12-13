@@ -10,8 +10,8 @@
     <style name="MobileDialogTheme" parent="android:style/Theme.Material.Dialog.Alert">
         <item name="android:colorAccent">#FF4B3E</item>
         <item name="android:windowBackground">@drawable/mobile_dialog_surface</item>
-        <item name="android:textColorPrimary">#F6F7FB</item>
-        <item name="android:textColorSecondary">#9DA5B8</item>
-        <item name="android:backgroundDimAmount">0.72</item>
+        <item name="android:textColorPrimary">#F5F7FA</item>
+        <item name="android:textColorSecondary">#9CA7BD</item>
+        <item name="android:backgroundDimAmount">0.74</item>
     </style>
 </resources>

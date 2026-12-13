@@ -3,11 +3,15 @@ package com.hongguotv.nativeapp
 
 import android.app.AlertDialog
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.*
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.StateListDrawable
+import android.text.InputType
 import android.text.TextUtils
+import android.view.Gravity
 import android.view.View
+import android.widget.Button
+import android.widget.EditText
 import android.widget.Switch
 import android.widget.TextView
 
@@ -20,22 +24,95 @@ internal object TvVisual {
 
     fun panel(context: Context, modal: Boolean = false) = TvStyle.shape(
         context, TvStyle.surface,
-        if (modal) TvStyle.outline else Color.TRANSPARENT, radius = 10,
+        if (modal) TvStyle.outline else Color.TRANSPARENT,
+        radius = if (modal) 16 else 10,
+        borderWidthDp = 1,
     )
+
+    fun buttonBackground(context: Context, primaryAction: Boolean = false): StateListDrawable {
+        val focusedFill = if (primaryAction) TvStyle.accent else TvStyle.raised
+        val normalFill = if (primaryAction) TvStyle.raised else TvStyle.surface
+        val normalBorder = if (primaryAction) TvStyle.accent else TvStyle.outline
+        return StateListDrawable().apply {
+            addState(
+                intArrayOf(android.R.attr.state_focused),
+                TvStyle.shape(context, focusedFill, TvStyle.text, radius = 10, borderWidthDp = 2),
+            )
+            addState(
+                intArrayOf(),
+                TvStyle.shape(context, normalFill, normalBorder, radius = 10, borderWidthDp = 1),
+            )
+        }
+    }
+
+    /** 统一 TV 端弹窗与表单按钮风格：10dp 圆角 + 清晰遥控器焦点高对比边框。 */
+    fun button(context: Context, label: String, primaryAction: Boolean = false): Button {
+        val d = context.resources.displayMetrics.density
+        return Button(context).apply {
+            text = label
+            isAllCaps = false
+            textSize = 15f
+            typeface = if (primaryAction) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            setTextColor(TvStyle.text)
+            backgroundTintList = null
+            background = buttonBackground(context, primaryAction)
+            minimumHeight = (44 * d).toInt()
+            setPadding((16 * d).toInt(), (10 * d).toInt(), (16 * d).toInt(), (10 * d).toInt())
+        }
+    }
+
+    /** 统一 TV 端圆角暗色输入框：去除原生下划线，焦点态高亮品牌强调边框。 */
+    fun input(
+        context: Context,
+        hintText: String,
+        inputTypeFlags: Int = InputType.TYPE_CLASS_TEXT,
+    ): EditText {
+        val d = context.resources.displayMetrics.density
+        return EditText(context).apply {
+            hint = hintText
+            inputType = inputTypeFlags
+            isSingleLine = true
+            textSize = 15f
+            setTextColor(TvStyle.text)
+            setHintTextColor(TvStyle.muted)
+            minimumHeight = (46 * d).toInt()
+            setPadding((14 * d).toInt(), (10 * d).toInt(), (14 * d).toInt(), (10 * d).toInt())
+            background = StateListDrawable().apply {
+                addState(
+                    intArrayOf(android.R.attr.state_focused),
+                    TvStyle.shape(context, TvStyle.raised, TvStyle.accent, radius = 10, borderWidthDp = 2),
+                )
+                addState(
+                    intArrayOf(),
+                    TvStyle.shape(context, TvStyle.background, TvStyle.outline, radius = 10, borderWidthDp = 1),
+                )
+            }
+        }
+    }
 
     fun styleAlertDialog(dialog: AlertDialog) {
         val context = dialog.context
-        dialog.findViewById<TextView>(android.R.id.message)?.setTextColor(TvStyle.text)
+        val d = context.resources.displayMetrics.density
+        dialog.findViewById<TextView>(android.R.id.message)?.apply {
+            setTextColor(TvStyle.text)
+            textSize = 15f
+            setLineSpacing(3 * d, 1.25f)
+        }
         val titleId = context.resources.getIdentifier("alertTitle", "id", "android")
-        if (titleId != 0) dialog.findViewById<TextView>(titleId)?.setTextColor(TvStyle.text)
-        val buttonBackground = ColorStateList(
-            arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
-            intArrayOf(TvStyle.raised, TvStyle.surface),
-        )
+        if (titleId != 0) dialog.findViewById<TextView>(titleId)?.apply {
+            setTextColor(TvStyle.text)
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+        }
         for (which in listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL)) {
             dialog.getButton(which)?.apply {
+                val primaryBtn = which == AlertDialog.BUTTON_POSITIVE
+                isAllCaps = false
                 setTextColor(TvStyle.text)
-                backgroundTintList = buttonBackground
+                typeface = if (primaryBtn) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                backgroundTintList = null
+                background = buttonBackground(context, primaryAction = primaryBtn)
+                setPadding((16 * d).toInt(), (8 * d).toInt(), (16 * d).toInt(), (8 * d).toInt())
             }
         }
         dialog.window?.setBackgroundDrawable(panel(context, modal = true))
@@ -45,12 +122,12 @@ internal object TvVisual {
             return if (id == 0) null else dialog.findViewById(id)
         }
         frameworkPanel("parentPanel")?.apply {
-            background = panel(context)
+            background = panel(context, modal = true)
             for (part in listOf("topPanel", "contentPanel", "customPanel", "buttonPanel")) {
                 frameworkPanel(part)?.background = null
             }
         }
-        dialog.window?.setDimAmount(.6f)
+        dialog.window?.setDimAmount(.74f)
     }
 
     fun row(context: Context, focused: Boolean, selected: Boolean = false, category: Boolean = false): Drawable =

@@ -80,9 +80,9 @@ class PhoneLogin(private val http: OkHttpClient, private val retryGate: RetryGat
                 form = false,
             )
         val data = reply.optJSONObject("data") ?: JSONObject()
-        // 风控要求滑块验证：电视上没法做，也不去绕它。
+        // 风控要求滑块验证：不支持绕过滑块，引导用户改用红果 App 扫码登录。
         if (data.has("verify_center_decision_conf"))
-            throw Failure("平台要求先完成滑块验证，当前电视登录流程不支持，尚未完成登录。")
+            throw Failure("平台要求先完成滑块验证，当前短信通道不支持滑块验证，请改用红果 App 扫码登录。")
         if (reply.optString("message") != "success")
             throw Failure(describe(data) ?: "验证码没发出去", data.optInt("error_code", 0))
         ticket = data.optString("mobile_ticket")

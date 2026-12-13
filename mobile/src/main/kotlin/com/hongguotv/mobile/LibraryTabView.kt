@@ -276,11 +276,14 @@ internal class LibraryTabView(
             }
             if (view is MobilePoster) view.setOnLongClickListener {
                 val s = row?.series ?: return@setOnLongClickListener false
-                dialog = AlertDialog.Builder(activity).setTitle(s.title)
-                    .setItems(arrayOf("继续观看", "移出追剧")) { _, index ->
-                        if (index == 0) runtime.openPlayer(activity, s)
-                        else runtime.account.toggleFavorite(s) { _, msg -> toast(msg) }
-                    }.show()
+                dialog = MobileStyle.showDialog(
+                    AlertDialog.Builder(activity).setTitle(s.title)
+                        .setItems(arrayOf("继续观看", "移出追剧")) { _, index ->
+                            if (index == 0) runtime.openPlayer(activity, s)
+                            else runtime.account.toggleFavorite(s) { _, msg -> toast(msg) }
+                        }
+                        .setNegativeButton("取消", null),
+                )
                 true
             }
         }
