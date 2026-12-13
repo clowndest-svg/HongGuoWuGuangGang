@@ -9,6 +9,7 @@ import java.nio.ByteBuffer
 import kotlin.concurrent.thread
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
 /** 统一 FFmpeg 参数及进程生命周期，避免播放中断后遗留后台转码。 */
@@ -25,6 +26,7 @@ internal class Ffmpeg(private val executable: String, capabilities: Probe? = nul
     }
 
     private val jobs = mutableSetOf<Job>()
+    private val imageSemaphore = Semaphore(4)
     private var closed = false
     private val watchdog = timer("ffmpeg-watchdog").apply {
         scheduleWithFixedDelay({
@@ -50,6 +52,82 @@ internal class Ffmpeg(private val executable: String, capabilities: Probe? = nul
             val encoders = names("-encoders")
             Probe(version, "h264" in decoders, "hevc" in decoders, "vvc" in decoders,
                 "libx264" in encoders, "aac" in encoders)
+        }
+    }
+
+    /** 使用独立并发许可将 HEIC/HEIF 封面快速转为 JPEG；必要时自动回退临时文件模式以兼容需 seek 的样本。 */
+    fun heicToJpeg(inputBytes: ByteArray): ByteArray {
+        if (inputBytes.isEmpty() || inputBytes.size > 8 * 1024 * 1024) {
+            throw IOException("封面图片尺寸无效")
+        }
+        if (closed) throw IOException("转码服务已关闭")
+        if (!imageSemaphore.tryAcquire(8, TimeUnit.SECONDS)) {
+            throw IOException("图片转码繁忙，请稍后重试")
+        }
+        try {
+            runCatching { convertImageViaPipe(inputBytes) }
+                .getOrNull()
+                ?.takeIf(::isJpegBytes)
+                ?.let { return it }
+
+            val temp = Files.createTempFile("hg-cover-", ".heic")
+            try {
+                Files.write(temp, inputBytes)
+                val out = convertImageFromPath(temp)
+                if (!isJpegBytes(out)) throw IOException("封面转换未生成有效 JPEG")
+                return out
+            } finally {
+                Files.deleteIfExists(temp)
+            }
+        } finally {
+            imageSemaphore.release()
+        }
+    }
+
+    private fun isJpegBytes(bytes: ByteArray): Boolean =
+        bytes.size >= 4 && (bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xFF) == 0xD8
+
+    private fun convertImageViaPipe(inputBytes: ByteArray): ByteArray {
+        val process = ProcessBuilder(
+            executable, "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-i", "pipe:0", "-frames:v", "1", "-q:v", "4",
+            "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
+        ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        return runImageProcess(process, inputBytes)
+    }
+
+    private fun convertImageFromPath(path: Path): ByteArray {
+        val process = ProcessBuilder(
+            executable, "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-i", path.toAbsolutePath().toString(), "-frames:v", "1", "-q:v", "4",
+            "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
+        ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        return runImageProcess(process, null)
+    }
+
+    private fun runImageProcess(process: Process, stdinBytes: ByteArray?): ByteArray {
+        val writer = stdinBytes?.let { payload ->
+            thread(isDaemon = true, name = "ffmpeg-cover-in") {
+                runCatching {
+                    process.outputStream.use { it.write(payload) }
+                }
+            }
+        } ?: run {
+            runCatching { process.outputStream.close() }
+            null
+        }
+        return try {
+            val out = process.inputStream.use { it.readNBytes(4 * 1024 * 1024 + 1) }
+            if (out.size > 4 * 1024 * 1024) throw IOException("转换后封面过大")
+            if (!process.waitFor(8, TimeUnit.SECONDS) || process.exitValue() != 0) {
+                throw IOException("图片解码失败")
+            }
+            writer?.join(500)
+            out
+        } finally {
+            if (process.isAlive) process.toHandle().destroyForcibly()
+            runCatching { process.inputStream.close() }
+            runCatching { process.outputStream.close() }
         }
     }
 

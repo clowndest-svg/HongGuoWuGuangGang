@@ -8,6 +8,7 @@ import com.hongguotv.core.RequestScope
 import java.util.concurrent.TimeUnit
 import com.hongguotv.core.RemoteVideo
 import com.hongguotv.core.Rendition
+import com.hongguotv.core.StreamLadder
 import com.hongguotv.core.VideoThumbs
 import com.sun.net.httpserver.HttpExchange
 import org.json.JSONArray
@@ -15,6 +16,7 @@ import org.json.JSONObject
 import java.io.Closeable
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.Executors
 
 /** 管理桌面播放器会话。对外播放 token 与 FFmpeg 内部输入 token 各有独立生命周期。 */
 internal class PlaybackApi(
@@ -103,6 +105,46 @@ internal class PlaybackApi(
         scheduleWithFixedDelay({ expire(System.nanoTime()) }, 1, 1, TimeUnit.MINUTES)
     }
 
+    private data class PrefetchedLadder(val ladder: StreamLadder, val includeVvc: Boolean, val expiresAtMs: Long)
+    private val prefetchedLadders = object : LinkedHashMap<String, PrefetchedLadder>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PrefetchedLadder>?): Boolean = size > 2
+    }
+    private val prefetchExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "hg-ladder-prefetch").apply { isDaemon = true }
+    }
+
+    private fun takePrefetchedLadder(episodeId: String, includeVvc: Boolean): StreamLadder? = synchronized(prefetchedLadders) {
+        val entry = prefetchedLadders.remove(episodeId) ?: return null
+        if (System.currentTimeMillis() >= entry.expiresAtMs) return null
+        if (!includeVvc && entry.includeVvc) return null
+        entry.ladder
+    }
+
+    private fun schedulePrefetch(episodeId: String, preferredQuality: Int, includeVvc: Boolean,
+                                 acceptable: (Rendition) -> Boolean) {
+        if (closed) return
+        synchronized(prefetchedLadders) {
+            val existing = prefetchedLadders[episodeId]
+            if (existing != null && System.currentTimeMillis() < existing.expiresAtMs) return
+        }
+        runCatching {
+            prefetchExecutor.execute {
+                if (closed) return@execute
+                runCatching {
+                    val ladder = repository.streamLadderWithCompatibility(
+                        episodeId, acceptable = acceptable, preferredQuality = preferredQuality,
+                        speculative = true, includeVvc = includeVvc,
+                    )
+                    synchronized(prefetchedLadders) {
+                        if (!closed) {
+                            prefetchedLadders[episodeId] = PrefetchedLadder(ladder, includeVvc, System.currentTimeMillis() + 45_000L)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     internal fun expire(now: Long) {
         val expired = synchronized(this) {
             sessions.values.filter { now - it.lastActivity > TimeUnit.MINUTES.toNanos(30) }
@@ -126,80 +168,111 @@ internal class PlaybackApi(
         val force = body.optBoolean("forceTranscode")
         val allowDirect = body.optBoolean("allowDirect")
         val allowDirectHevc = body.optBoolean("allowDirectHevc")
+        val avoidVvc = body.optBoolean("avoidVvc", false)
+        val nextIds = buildList {
+            val arr = body.optJSONArray("nextEpisodeIds")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    if (size >= 2) break
+                    val nextId = arr.optString(i).trim()
+                    if (nextId.matches(Regex("[0-9]{1,30}")) && nextId != episodeId) add(nextId)
+                }
+            }
+        }
         val probe = ffmpeg.probe
         fun needs(codec: String) = requiresTranscode(codec, force, allowDirect, allowDirectHevc)
         fun compatible(row: Rendition): Boolean {
             val codec = canonicalVideoCodec(row.codec)
             return codec.isBlank() || !needs(codec) || probe.supports(codec)
         }
-        val ladder = repository.streamLadderWithCompatibility(
-            episodeId, acceptable = ::compatible, preferredQuality = maxQuality,
-            includeVvc = probe.supports("vvc"),
-        )
         val exact = body.optString("exactUrl")
-        val alternatives = (ladder.qualityUpgrades + ladder.renditions).filter(::compatible)
-            .distinctBy { stablePlaybackUrl(it.url) }
-        if (alternatives.isEmpty()) throw HttpFailure(503, "当前画质缺少可用解码器，请切换画质", "FFMPEG_UNAVAILABLE")
-        val within = alternatives.filter { it.quality <= maxQuality }
-        val candidates = if (exact.isNotBlank()) {
-            val key = stablePlaybackUrl(exact)
-            val match = within.firstOrNull { stablePlaybackUrl(it.url) == key || it.backupUrl?.let(::stablePlaybackUrl) == key }
-                ?: within.firstOrNull { it.quality == maxQuality && body.has("codec") && body.has("bitrate") &&
-                    canonicalVideoCodec(it.codec) == canonicalVideoCodec(body.optString("codec")) &&
-                    it.bitrate == body.optInt("bitrate") }
-                ?: throw HttpFailure(410, "指定的播放地址已失效，请重新选择", "SOURCE_EXPIRED")
-            val backup = match.backupUrl
-            listOf(if (backup != null && stablePlaybackUrl(backup) == key) match.copy(url = backup, backupUrl = match.url) else match)
-        } else {
-            within.ifEmpty {
-                val lowest = alternatives.minOf { it.quality }
-                alternatives.filter { it.quality == lowest }
-            }.sortedWith(compareByDescending<Rendition> { it.quality }.thenByDescending { it.bitrate }
-                .thenBy { needs(it.codec) }).take(3)
-        }
-        var last: HttpFailure? = null
-        for (selected in candidates) {
-            RequestScope.ensureActive()
-            val session = synchronized(this) {
-                if (closed) throw HttpFailure(503, "播放服务已关闭")
-                if (sessions.size >= 24) throw HttpFailure(409, "活动播放会话过多")
-                Session(RemoteVideo(repository.http, selected.toStreamInfo()), repository.http).also { sessions[it.id] = it }
-            }
-            try {
-                val tracks = session.source.prepare()
-                val codec = tracks.first().fourcc
-                session.transcode = tracks.any { needs(it.fourcc) } || canonicalVideoCodec(selected.codec) == "vvc"
-                if (session.transcode) {
-                    if (tracks.any { !probe.supports(canonicalVideoCodec(it.fourcc)) })
-                        throw HttpFailure(503, "FFmpeg 未提供所需解码器", "FFMPEG_UNAVAILABLE")
-                    session.source.transcodeReady()
+        val includeVvc = probe.supports("vvc")
+        val cachedLadder = if (exact.isBlank()) takePrefetchedLadder(episodeId, includeVvc) else null
+        var ladder = cachedLadder ?: repository.streamLadderWithCompatibility(
+            episodeId, metadataAhead = nextIds, acceptable = ::compatible, preferredQuality = maxQuality,
+            includeVvc = includeVvc,
+        )
+        var usedPrefetch = cachedLadder != null
+        while (true) {
+            val alternatives = (ladder.qualityUpgrades + ladder.renditions).filter(::compatible)
+                .distinctBy { stablePlaybackUrl(it.url) }
+            if (alternatives.isEmpty()) throw HttpFailure(503, "当前画质缺少可用解码器，请切换画质", "FFMPEG_UNAVAILABLE")
+            val within = alternatives.filter { it.quality <= maxQuality }
+            val candidates = if (exact.isNotBlank()) {
+                val key = stablePlaybackUrl(exact)
+                val match = within.firstOrNull { stablePlaybackUrl(it.url) == key || it.backupUrl?.let(::stablePlaybackUrl) == key }
+                    ?: within.firstOrNull { it.quality == maxQuality && body.has("codec") && body.has("bitrate") &&
+                        canonicalVideoCodec(it.codec) == canonicalVideoCodec(body.optString("codec")) &&
+                        it.bitrate == body.optInt("bitrate") }
+                    ?: throw HttpFailure(410, "指定的播放地址已失效，请重新选择", "SOURCE_EXPIRED")
+                val backup = match.backupUrl
+                listOf(if (backup != null && stablePlaybackUrl(backup) == key) match.copy(url = backup, backupUrl = match.url) else match)
+            } else {
+                val pool = within.ifEmpty {
+                    val lowest = alternatives.minOf { it.quality }
+                    alternatives.filter { it.quality == lowest }
                 }
-                session.durationMs = session.source.durationMs()
-                val resource = if (session.transcode) "transcode.mp4" else "mp4"
-                val playUrl = "http://127.0.0.1:$port/api/stream/${session.id}/$resource?token=${session.token}"
-                RequestScope.ensureActive()
-                return json(
-                    "streamId" to session.id, "episodeId" to episodeId, "playUrl" to playUrl,
-                    "transcode" to session.transcode, "transcoded" to session.transcode,
-                    "mode" to if (session.transcode) "transcode" else "direct",
-                    "quality" to selected.quality, "codec" to selected.codec.ifBlank { codec },
-                    "sourceCodec" to codec, "bitrate" to selected.bitrate,
-                    "tracks" to JSONArray(tracks.map { json("fourcc" to it.fourcc, "width" to it.width,
-                        "height" to it.height, "codecs" to it.codecs) }),
-                    // Core 暂无外置字幕描述，4B 可在原片绝对时间轴上叠加用户选择的 WebVTT。
-                    "subtitles" to JSONArray(), "durationMs" to session.durationMs,
-                    "activeTier" to tierJson(selected, session.transcode),
-                    "tiers" to JSONArray(alternatives.map { tierJson(it, if (it == selected) session.transcode else needs(it.codec)) }),
-                    "thumbs" to ladder.thumbs?.let(::thumbJson), "fullHdUnverified" to ladder.fullHdUnverified,
-                )
-            } catch (failure: Exception) {
-                end(session.id)
-                if (failure !is IOException && failure !is HttpFailure) throw failure
-                RequestScope.ensureActive()
-                last = bridgeFailure(failure)
+                val filteredPool = if (avoidVvc) pool.filter { canonicalVideoCodec(it.codec) != "vvc" }.ifEmpty { pool } else pool
+                filteredPool.sortedWith(
+                    compareByDescending<Rendition> { it.quality }
+                        .thenBy { canonicalVideoCodec(it.codec) == "vvc" }
+                        .thenBy { needs(it.codec) }
+                        .thenByDescending { it.bitrate },
+                ).take(4)
             }
+            var last: HttpFailure? = null
+            for (selected in candidates) {
+                RequestScope.ensureActive()
+                val session = synchronized(this) {
+                    if (closed) throw HttpFailure(503, "播放服务已关闭")
+                    if (sessions.size >= 24) throw HttpFailure(409, "活动播放会话过多")
+                    Session(RemoteVideo(repository.http, selected.toStreamInfo()), repository.http).also { sessions[it.id] = it }
+                }
+                try {
+                    val tracks = session.source.prepare()
+                    val codec = tracks.first().fourcc
+                    session.transcode = tracks.any { needs(it.fourcc) } || canonicalVideoCodec(selected.codec) == "vvc"
+                    if (session.transcode) {
+                        if (tracks.any { !probe.supports(canonicalVideoCodec(it.fourcc)) })
+                            throw HttpFailure(503, "FFmpeg 未提供所需解码器", "FFMPEG_UNAVAILABLE")
+                        session.source.transcodeReady()
+                    }
+                    session.durationMs = session.source.durationMs()
+                    val resource = if (session.transcode) "transcode.mp4" else "mp4"
+                    val playUrl = "http://127.0.0.1:$port/api/stream/${session.id}/$resource?token=${session.token}"
+                    RequestScope.ensureActive()
+                    nextIds.firstOrNull()?.let { schedulePrefetch(it, maxQuality, includeVvc, ::compatible) }
+                    return json(
+                        "streamId" to session.id, "episodeId" to episodeId, "playUrl" to playUrl,
+                        "transcode" to session.transcode, "transcoded" to session.transcode,
+                        "mode" to if (session.transcode) "transcode" else "direct",
+                        "quality" to selected.quality, "codec" to selected.codec.ifBlank { codec },
+                        "sourceCodec" to codec, "bitrate" to selected.bitrate,
+                        "tracks" to JSONArray(tracks.map { json("fourcc" to it.fourcc, "width" to it.width,
+                            "height" to it.height, "codecs" to it.codecs) }),
+                        // Core 暂无外置字幕描述，4B 可在原片绝对时间轴上叠加用户选择的 WebVTT。
+                        "subtitles" to JSONArray(), "durationMs" to session.durationMs,
+                        "activeTier" to tierJson(selected, session.transcode),
+                        "tiers" to JSONArray(alternatives.map { tierJson(it, if (it == selected) session.transcode else needs(it.codec)) }),
+                        "thumbs" to ladder.thumbs?.let(::thumbJson), "fullHdUnverified" to ladder.fullHdUnverified,
+                    )
+                } catch (failure: Exception) {
+                    end(session.id)
+                    if (failure !is IOException && failure !is HttpFailure) throw failure
+                    RequestScope.ensureActive()
+                    last = bridgeFailure(failure)
+                }
+            }
+            if (usedPrefetch && exact.isBlank()) {
+                usedPrefetch = false
+                ladder = repository.streamLadderWithCompatibility(
+                    episodeId, metadataAhead = nextIds, acceptable = ::compatible, preferredQuality = maxQuality,
+                    includeVvc = includeVvc,
+                )
+                continue
+            }
+            throw last ?: HttpFailure(404, "当前画质没有可用的播放源", "NO_SOURCE")
         }
-        throw last ?: HttpFailure(404, "当前画质没有可用的播放源", "NO_SOURCE")
     }
 
     private fun find(id: String) = synchronized(this) { sessions[id] }
@@ -281,6 +354,8 @@ internal class PlaybackApi(
 
     override fun close() {
         reaper.shutdownNow()
+        prefetchExecutor.shutdownNow()
+        synchronized(prefetchedLadders) { prefetchedLadders.clear() }
         val remaining = synchronized(this) {
             closed = true
             sessions.values.toList().also { sessions.clear() }

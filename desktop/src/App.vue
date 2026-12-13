@@ -83,51 +83,59 @@
               <button class="btn" @click="loadFeed(true)">换一批</button>
               <button class="btn" :disabled="feedIndex <= 0" @click="stepFeed(-1)">上一部</button>
               <button class="btn" @click="stepFeed(1)">下一部</button>
-
             </div>
 
-            <VideoTheatre
-              v-if="playSession && currentSeries"
-              :key="playSession.streamId"
-              :stream-id="playSession.streamId"
-              :subtitles="playSession.subtitles"
-              :blocked="showLoginModal || showUpdateModal || producerModal.visible"
-              :series-title="currentSeries.title"
-              :episode-index="episodeIndex"
-              :total-episodes="currentEpisodes.length"
-              :play-url="playSession.playUrl"
-              :transcoded="playSession.transcoded"
-              :duration-ms="playSession.durationMs ?? 0"
-              :active-tier-label="playSession.activeTier.label"
-              :thumbs="playSession.thumbs"
-              :danmaku="danmakuItems"
-              :danmaku-enabled="danmakuEnabled"
-              :cas-level="casLevel"
-              :audio-level="audioLevel"
-              :skip-intro-seconds="activeOverride.skipIntroSeconds ?? 0"
-              :skip-outro-seconds="activeOverride.skipOutroSeconds ?? 0"
-              :speed-override="activeOverride.speed ?? 1"
-              :initial-position-ms="pendingSeekMs"
-              :resume="resuming"
-              :key-episode="playSession.episodeId"
-              :next-upcoming-title="nextUpcomingSeason?.series.title ?? null"
-              @ended="onEpisodeEnded"
-              @prev-episode="playEpisode(episodeIndex - 1)"
-              @next-episode="playEpisode(episodeIndex + 1)"
-              @update:cas-level="casLevel = $event"
-              @update:audio-level="audioLevel = $event"
-              @update:speed="onSpeedChange"
-              @progress="onPlayProgress"
-              @add-bookmark="addCurrentBookmark"
-              @cast-to-tv="castCurrentToTv"
-              @reserve-upcoming="nextUpcomingSeason && reserveWork(nextUpcomingSeason)"
-              @playback-error="onTheatrePlaybackError"
-              @retry-playback="onTheatreRetry"
-            />
-            <div v-else class="player-placeholder">
-              {{ playerLoadingMsg || '正在加载精彩短剧…' }}
-              <button v-if="openFailed" class="btn btn-primary" @click="retryOpen">重试</button>
-              <button v-if="openFailed && currentEpisodes.length" class="btn" @click="playEpisode(episodeIndex, lastPosition, undefined, true)">兼容转码</button>
+            <div ref="playerStageRef" class="player-stage" :class="{ fullscreen: isFullscreen }">
+              <VideoTheatre
+                v-if="playSession && currentSeries"
+                :key="playSession.streamId"
+                :stream-id="playSession.streamId"
+                :subtitles="playSession.subtitles"
+                :blocked="showLoginModal || showUpdateModal || producerModal.visible"
+                :series-title="currentSeries.title"
+                :episode-index="episodeIndex"
+                :total-episodes="currentEpisodes.length"
+                :play-url="playSession.playUrl"
+                :transcoded="playSession.transcoded"
+                :duration-ms="playSession.durationMs ?? 0"
+                :active-tier-label="playSession.activeTier.label"
+                :thumbs="playSession.thumbs"
+                :danmaku="danmakuItems"
+                :danmaku-enabled="danmakuEnabled"
+                :cas-level="casLevel"
+                :audio-level="audioLevel"
+                :skip-intro-seconds="activeOverride.skipIntroSeconds ?? 0"
+                :skip-outro-seconds="activeOverride.skipOutroSeconds ?? 0"
+                :speed-override="activeOverride.speed ?? 1"
+                :initial-position-ms="pendingSeekMs"
+                :resume="resuming"
+                :key-episode="playSession.episodeId"
+                :next-upcoming-title="nextUpcomingSeason?.series.title ?? null"
+                :is-fullscreen="isFullscreen"
+                v-model:locked="screenLocked"
+                :has-alternative-tier="hasAlternativeTier"
+                @ended="onEpisodeEnded"
+                @prev-episode="playEpisode(episodeIndex - 1)"
+                @next-episode="playEpisode(episodeIndex + 1)"
+                @select-episode="playEpisode($event)"
+                @toggle-fullscreen="togglePlayerFullscreen"
+                @update:cas-level="casLevel = $event"
+                @update:audio-level="audioLevel = $event"
+                @update:speed="onSpeedChange"
+                @progress="onPlayProgress"
+                @add-bookmark="addCurrentBookmark"
+                @cast-to-tv="castCurrentToTv"
+                @reserve-upcoming="nextUpcomingSeason && reserveWork(nextUpcomingSeason)"
+                @playback-error="onTheatrePlaybackError"
+                @retry-playback="onTheatreRetry"
+                @switch-compatible="switchNextCompatibleTier"
+              />
+              <div v-else class="player-placeholder">
+                <span>{{ playerLoadingMsg || '正在加载精彩短剧…' }}</span>
+                <button v-if="openFailed" class="btn btn-primary" @click="retryOpen">重试</button>
+                <button v-if="openFailed && currentEpisodes.length" class="btn" @click="playEpisode(episodeIndex, lastPosition, undefined, true)">兼容转码</button>
+                <button v-if="isFullscreen" class="btn" @click="togglePlayerFullscreen">退出全屏</button>
+              </div>
             </div>
           </div>
 
@@ -139,6 +147,7 @@
             :opening="opening"
             @retry-related="loadRelated"
             :series="currentSeries"
+            :cover-src="coverSrc(currentSeries.cover)"
             :episodes="currentEpisodes"
             :episode-index="episodeIndex"
             :is-favorite="isCurrentFavorite"
@@ -170,7 +179,10 @@
         <div v-else-if="nav === 'theater'" class="page-scroll">
           <div class="section-head">
             <h2>{{ theaterMode === 'search' ? `搜索「${searchKeyword}」` : '分类筛选剧库' }}</h2>
-            <button v-if="theaterMode === 'search'" class="btn" @click="theaterMode = 'discovery'; !discoveryItems.length && loadDiscovery(true)" >返回筛选片库</button>
+            <div class="row-actions">
+              <span v-if="theaterLoading" class="loading-tag">加载中…</span>
+              <button v-if="theaterMode === 'search'" class="btn" @click="theaterMode = 'discovery'; !discoveryItems.length && loadDiscovery(true)" >返回筛选片库</button>
+            </div>
           </div>
           <div v-if="theaterMode === 'discovery' && discoveryGroups.length" class="filters-box card">
             <div v-for="g in discoveryGroups.slice(0, 4)" :key="g.type" class="filter-row">
@@ -186,6 +198,12 @@
               </button>
             </div>
           </div>
+          <div
+            v-if="!theaterLoading && !(theaterMode === 'search' ? searchItems : discoveryItems).length"
+            class="hint-card card"
+          >
+            {{ theaterMode === 'search' ? '未找到相关短剧，换个关键词试试' : '暂无匹配剧集，点击上方筛选或稍后重试' }}
+          </div>
           <div class="poster-grid">
             <div
               v-for="item in theaterMode === 'search' ? searchItems : discoveryItems"
@@ -193,9 +211,19 @@
               class="poster-card card"
               @click="openSeries(item)"
             >
-              <img v-if="item.cover" :src="item.cover" class="poster-img" alt="" />
-              <div class="poster-title">{{ item.title }}</div>
-              <div class="poster-sub">{{ item.badge || item.tags }}</div>
+              <img
+                v-if="coverSrc(item.cover)"
+                :src="coverSrc(item.cover)"
+                class="poster-img"
+                alt=""
+                loading="lazy"
+                decoding="async"
+                referrerpolicy="no-referrer"
+                @error="onCoverError(item.cover)"
+              />
+              <div v-else class="poster-img poster-placeholder"><span>{{ item.title }}</span></div>
+              <div class="poster-title" :title="item.title">{{ item.title }}</div>
+              <div class="poster-sub">{{ item.badge || item.tags || '短剧作品' }}</div>
             </div>
           </div>
           <div class="load-more">
@@ -221,6 +249,7 @@
           <div class="section-head">
             <h2>红果热播风云榜</h2>
             <div class="subbar">
+              <span v-if="rankLoading" class="loading-tag">加载中…</span>
               <button
                 v-for="b in rankBoards"
                 :key="b.id"
@@ -251,61 +280,201 @@
               class="poster-card card"
               @click="openSeries(item)"
             >
-              <img v-if="item.cover" :src="item.cover" class="poster-img" alt="" />
-              <div class="poster-title">{{ item.title }}</div>
+              <img
+                v-if="coverSrc(item.cover)"
+                :src="coverSrc(item.cover)"
+                class="poster-img"
+                alt=""
+                loading="lazy"
+                decoding="async"
+                referrerpolicy="no-referrer"
+                @error="onCoverError(item.cover)"
+              />
+              <div v-else class="poster-img poster-placeholder"><span>{{ item.title }}</span></div>
+              <div class="poster-title" :title="item.title">{{ item.title }}</div>
               <div class="poster-sub">
-                TOP {{ rankPositions[item.id]?.rank ?? '-' }} · {{ rankPositions[item.id]?.heat || item.badge }}
+                TOP {{ rankPositions[item.id]?.rank ?? '-' }} · {{ rankPositions[item.id]?.heat || item.badge || '热播中' }}
               </div>
             </div>
           </div>
         </div>
 
-        <!-- 4. 追剧与新季预约 -->
-        <div v-else-if="nav === 'library'" class="page-scroll">
+        <!-- 4. 我的收藏（追剧） -->
+        <div v-else-if="nav === 'favorites'" class="page-scroll">
           <div class="section-head">
-            <h2>我的追剧与新季预约</h2>
-            <button v-if="account.signedIn" class="btn" @click="refreshAllAccountAndExtras">刷新云端同步</button>
-          </div>
-          <h3 class="sub-head">新季预约列表（{{ cloudReservations.length }}）</h3>
-          <div v-if="!account.signedIn" class="hint-card card">登录红果账号后可查看并管理新季预约及上线提醒。</div>
-          <div v-else class="row-list">
-            <div v-for="r in cloudReservations" :key="r.series.id" class="row-card card">
-              <div>
-                <div class="row-title">{{ r.series.title }}</div>
-                <div class="row-sub">{{ r.online ? '已上线 · 可立即观看' : r.publishText || '待上线 · 已预约' }}</div>
-              </div>
-              <div class="row-actions">
-                <button v-if="r.online" class="btn btn-primary" @click="openSeries(r.series)">立即观看</button>
-                <button class="btn" @click="cancelReservation(r.series)">取消预约</button>
-              </div>
+            <h2>我的收藏（{{ activeFavorites.length }}）</h2>
+            <div class="row-actions">
+              <span v-if="cloudLoading" class="loading-tag">同步中…</span>
+              <button v-if="account.signedIn" class="btn" @click="refreshAllAccountAndExtras(true)">刷新云端同步</button>
+              <button v-else class="btn btn-primary" @click="showLoginModal = true">登录同步云端收藏</button>
             </div>
-            <button v-if="reservationsHasMore" class="btn" @click="loadMoreRes">加载更多预约</button>
           </div>
-
-          <h3 class="sub-head" style="margin-top: 16px">追剧收藏（{{ activeFavorites.length }}）</h3>
-          <div class="poster-grid">
+          <div v-if="!activeFavorites.length" class="hint-card card">
+            <p class="row-title">暂无收藏短剧</p>
+            <p class="row-sub">在观看详情栏点击「+ 加入追剧」，即可将喜欢的作品收藏到此处（未登录保存在本机，登录后自动同步云端）。</p>
+            <div class="row-actions" style="margin-top: 10px">
+              <button class="btn btn-primary" @click="selectNav('theater')">去剧场挑选</button>
+            </div>
+          </div>
+          <div v-else class="poster-grid">
             <div
               v-for="item in activeFavorites"
               :key="item.id"
               class="poster-card card"
               @click="openSeries(item)"
             >
-              <img v-if="item.cover" :src="item.cover" class="poster-img" alt="" />
-              <div class="poster-title">{{ item.title }}</div>
-              <div class="poster-sub">{{ item.badge }}</div>
+              <div class="poster-wrap">
+                <img
+                  v-if="coverSrc(item.cover)"
+                  :src="coverSrc(item.cover)"
+                  class="poster-img"
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  referrerpolicy="no-referrer"
+                  @error="onCoverError(item.cover)"
+                />
+                <div v-else class="poster-img poster-placeholder"><span>{{ item.title }}</span></div>
+                <button
+                  type="button"
+                  class="card-corner-btn"
+                  title="取消收藏"
+                  :disabled="busy.has('favorite:' + item.id)"
+                  @click.stop="removeFavoriteItem(item)"
+                >
+                  取消
+                </button>
+              </div>
+              <div class="poster-title" :title="item.title">{{ item.title }}</div>
+              <div class="poster-sub">{{ item.badge || item.tags || '点击继续观看' }}</div>
             </div>
           </div>
         </div>
 
-        <!-- 5. 书签、历史与隐藏恢复 -->
+        <!-- 5. 观看历史 -->
+        <div v-else-if="nav === 'history'" class="page-scroll">
+          <div class="section-head">
+            <h2>观看历史（{{ activeHistory.length }}）</h2>
+            <div class="row-actions">
+              <span v-if="cloudLoading" class="loading-tag">同步中…</span>
+              <button v-if="localHistory.length" class="btn" @click="clearLocalHistoryItems">清空本机历史</button>
+              <button v-if="account.signedIn" class="btn" @click="refreshAllAccountAndExtras(true)">刷新云端历史</button>
+              <button v-else class="btn btn-primary" @click="showLoginModal = true">登录同步云端历史</button>
+            </div>
+          </div>
+          <div v-if="!activeHistory.length" class="hint-card card">
+            <p class="row-title">暂无观看历史记录</p>
+            <p class="row-sub">开始观看短剧后，会自动记录您观看到的集数和精确时间点，支持一键断点续播。</p>
+            <div class="row-actions" style="margin-top: 10px">
+              <button class="btn btn-primary" @click="selectNav('feed')">去随心看</button>
+            </div>
+          </div>
+          <div v-else class="row-list">
+            <div
+              v-for="h in activeHistory"
+              :key="h.series.id"
+              class="row-card card history-row"
+              @click="openSeries(h.series, h.episodeIndex, h.positionMs)"
+            >
+              <div class="row-media">
+                <img
+                  v-if="coverSrc(h.series.cover)"
+                  :src="coverSrc(h.series.cover)"
+                  class="row-thumb"
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  referrerpolicy="no-referrer"
+                  @error="onCoverError(h.series.cover)"
+                />
+                <div v-else class="row-thumb row-thumb-placeholder">剧</div>
+                <div>
+                  <div class="row-title">
+                    {{ h.series.title }}
+                    <span class="source-pill">{{ h.source === 'cloud' ? '云端' : '本机' }}</span>
+                  </div>
+                  <div class="row-sub">
+                    看到第 {{ h.episodeIndex + 1 }} 集 · {{ formatProgressTime(h.positionMs) }} · {{ formatHistoryTime(h.updatedAt) }}
+                  </div>
+                </div>
+              </div>
+              <div class="row-actions" @click.stop>
+                <button class="btn btn-primary" @click="openSeries(h.series, h.episodeIndex, h.positionMs)">继续观看</button>
+                <button
+                  v-if="hasLocalHistory(h.series.id)"
+                  class="btn"
+                  @click="deleteHistoryItem(h.series.id)"
+                >
+                  删除本机
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 6. 新季预约 -->
+        <div v-else-if="nav === 'reservations'" class="page-scroll">
+          <div class="section-head">
+            <h2>新季预约（{{ cloudReservations.length }}）</h2>
+            <div class="row-actions">
+              <span v-if="cloudLoading" class="loading-tag">同步中…</span>
+              <button v-if="account.signedIn" class="btn" @click="refreshAllAccountAndExtras(true)">刷新云端预约</button>
+            </div>
+          </div>
+          <div v-if="!account.signedIn" class="hint-card card">
+            <p class="row-title">登录后查看新季预约</p>
+            <p class="row-sub">新季预约及上线提醒保存在您的红果账号云端。登录即可查看待上线剧集、管理预约并在上线后一键开播。</p>
+            <div class="row-actions" style="margin-top: 10px">
+              <button class="btn btn-primary" @click="showLoginModal = true">立即登录红果账号</button>
+            </div>
+          </div>
+          <div v-else-if="!cloudReservations.length" class="hint-card card">
+            <p class="row-title">暂无已预约的待上线新季</p>
+            <p class="row-sub">在看剧时，若某部作品存在下一季计划，播放器顶部或右侧「系列季」栏会展示一键预约入口。</p>
+          </div>
+          <div v-else class="row-list">
+            <div v-for="r in cloudReservations" :key="r.series.id" class="row-card card">
+              <div class="row-media">
+                <img
+                  v-if="coverSrc(r.series.cover)"
+                  :src="coverSrc(r.series.cover)"
+                  class="row-thumb"
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  referrerpolicy="no-referrer"
+                  @error="onCoverError(r.series.cover)"
+                />
+                <div v-else class="row-thumb row-thumb-placeholder">季</div>
+                <div>
+                  <div class="row-title">
+                    {{ r.series.title }}
+                    <span class="source-pill" :class="{ online: r.online }">{{ r.online ? '已上线' : '待上线' }}</span>
+                  </div>
+                  <div class="row-sub">{{ r.online ? '已上线 · 可立即观看' : r.publishText || '待上线 · 已预约' }}</div>
+                </div>
+              </div>
+              <div class="row-actions">
+                <button v-if="r.online" class="btn btn-primary" @click="openSeries(r.series, 0, 0)">立即观看</button>
+                <button class="btn" :disabled="busy.has('reserve:' + r.series.id)" @click="cancelReservation(r.series)">取消预约</button>
+              </div>
+            </div>
+            <button v-if="reservationsHasMore" class="btn" @click="loadMoreRes">加载更多预约</button>
+          </div>
+        </div>
+
+        <!-- 7. 书签与隐藏恢复 -->
         <div v-else-if="nav === 'extras'" class="page-scroll">
-          <h2 style="margin-bottom: 12px">场景书签、历史与隐藏管理</h2>
+          <h2 style="margin-bottom: 12px">场景书签与隐藏管理</h2>
           <h3 class="sub-head">精彩场景书签（{{ bookmarks.length }}）</h3>
-          <div class="row-list">
+          <div v-if="!bookmarks.length" class="hint-card card" style="margin-bottom: 12px">
+            <div class="row-sub">观看时点击播放器右下角「书签」或按 B 键，即可收藏高能名场面并一键空降回放。</div>
+          </div>
+          <div v-else class="row-list">
             <div v-for="b in bookmarks" :key="`${b.episodeId}-${b.createdAt}`" class="row-card card">
               <div>
                 <div class="row-title">{{ b.series.title }} · 第 {{ b.episodeIndex + 1 }} 集</div>
-                <div class="row-sub">定位时刻：{{ Math.floor(b.positionMs / 1000) }} 秒</div>
+                <div class="row-sub">定位时刻：{{ formatProgressTime(b.positionMs) }}</div>
               </div>
               <div class="row-actions">
                 <button class="btn btn-primary" @click="openSeries(b.series, b.episodeIndex, b.positionMs)">空降播放</button>
@@ -314,7 +483,10 @@
             </div>
           </div>
           <h3 class="sub-head" style="margin-top: 16px">已隐藏作品恢复（{{ hiddenList.length }}）</h3>
-          <div class="row-list">
+          <div v-if="!hiddenList.length" class="hint-card card">
+            <div class="row-sub">暂无隐藏作品。</div>
+          </div>
+          <div v-else class="row-list">
             <div v-for="s in hiddenList" :key="s.id" class="row-card card">
               <div class="row-title">{{ s.title }}</div>
               <button class="btn" @click="restoreHidden(s.id)">恢复显示</button>
@@ -362,14 +534,27 @@
           </div>
         </div>
 
-        <!-- 7. 设置与更新 -->
+        <!-- 9. 设置、账号与更新 -->
         <div v-else class="page-scroll">
           <h2 style="margin-bottom: 12px">系统设置与版本更新</h2>
+          <div class="card panel-card" style="margin-bottom: 12px">
+            <h3>红果账号与云端数据</h3>
+            <p class="row-sub">
+              {{ account.signedIn ? `当前已登录：${account.nickname || '红果用户'}（收藏、观看历史与预约已开启云端同步）` : '当前未登录红果账号，收藏和观看历史将保存在本机' }}
+            </p>
+            <div class="row-actions" style="margin-top: 10px">
+              <button v-if="!account.signedIn" class="btn btn-primary" @click="showLoginModal = true">扫码 / 短信登录</button>
+              <template v-else>
+                <button class="btn btn-primary" @click="refreshAllAccountAndExtras(true)">立即同步云端数据</button>
+                <button class="btn" @click="logoutAccount">退出登录</button>
+              </template>
+            </div>
+          </div>
           <div class="card panel-card">
             <h3>客户端与转码引擎状态</h3>
-            <p class="row-sub">软件版本：红果短剧电脑版 v1.0.4（com.hongguotv.desktop）</p>
+            <p class="row-sub">软件版本：红果短剧电脑版 v{{ appVersion }}（com.hongguotv.desktop）</p>
             <p class="row-sub">内置转码：{{ health.ffmpegOk ? `FFmpeg 已就绪 (${health.ffmpegVersion})` : '直连播放模式' }}</p>
-            <p class="row-sub">更新通道：124.220.54.64 RSA-2048 签名校验直连</p>
+            <p class="row-sub">更新通道：HTTPS 安全直连（RSA-2048 签名校验）</p>
             <div class="row-actions" style="margin-top: 10px">
               <button class="btn btn-primary" @click="checkUpdateManual">检查服务器最新版本</button>
               <button v-if="updateStatus.status === 'available'" class="btn" @click="showUpdateModal = true">
@@ -460,10 +645,11 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import {
   BookmarkRecord,
-  bridgeApi, BridgeError, visibleRelated, mergeSeries,
+  bridgeApi, BridgeError, visibleRelated, mergeSeries, mergeHistory, resolveCoverUrl,
   CloudReservationItem,
   CommentItem,
   DanmakuItem,
+  HistoryRecord,
   OpenedPlaySession,
   RelatedWorkItem,
   RenditionTier,
@@ -474,22 +660,33 @@ import RightInspector from './components/RightInspector.vue';
 import VideoTheatre from './components/VideoTheatre.vue';
 import type { AudioBoostLevel, CasLevel } from './composables/useWebGlCas';
 
-type NavKey = 'feed' | 'theater' | 'ranking' | 'library' | 'extras' | 'relay' | 'profile';
+type NavKey = 'feed' | 'theater' | 'ranking' | 'favorites' | 'history' | 'reservations' | 'extras' | 'relay' | 'profile';
 
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.7';
 const nav = ref<NavKey>('feed');
 const navItems: Array<{ id: NavKey; glyph: string; label: string }> = [
   { id: 'feed', glyph: '▶', label: '随心看' },
   { id: 'theater', glyph: '⌘', label: '剧场' },
   { id: 'ranking', glyph: '★', label: '榜单' },
-  { id: 'library', glyph: '♥', label: '追剧' },
+  { id: 'favorites', glyph: '♥', label: '收藏' },
+  { id: 'history', glyph: '⏱', label: '历史' },
+  { id: 'reservations', glyph: '🔔', label: '预约' },
   { id: 'extras', glyph: '⚑', label: '书签' },
   { id: 'relay', glyph: '◈', label: '伴机' },
   { id: 'profile', glyph: '⚙', label: '设置' },
 ];
 
+const playerStageRef = ref<HTMLDivElement | null>(null);
+const isFullscreen = ref(false);
+const screenLocked = ref(false);
 const miniMode = ref(false);
 const toastMsg = ref('');
-const health = reactive({ ok: false, ffmpegOk: false, ffmpegVersion: '', relayRunning: false, relayPort: 46521 });
+const health = reactive({ ok: false, ffmpegOk: false, ffmpegVersion: '', relayRunning: false, relayPort: 46521, coverToken: '' });
+const coverProxy = reactive({ baseUrl: '', token: '' });
+const failedCovers = reactive(new Set<string>());
+const theaterLoading = ref(false);
+const rankLoading = ref(false);
+const cloudLoading = ref(false);
 const relayInfo = reactive({ running: false, port: 46521, host: '', hosts: [] as string[] });
 const relayPort = ref(46521);
 const relayToken = ref(
@@ -571,9 +768,11 @@ const rankPositions = ref<Record<string, { rank: number | null; heat: string; me
 
 // 云端与本地扩展
 const cloudFavorites = ref<SeriesItem[]>([]);
+const cloudHistory = ref<HistoryRecord[]>([]);
 const cloudReservations = ref<CloudReservationItem[]>([]);
 const reservationsHasMore = ref(false);
 const localFavorites = ref<SeriesItem[]>([]);
+const localHistory = ref<HistoryRecord[]>([]);
 const bookmarks = ref<BookmarkRecord[]>([]);
 const hiddenList = ref<SeriesItem[]>([]);
 const overridesMap = ref<Record<string, SeriesOverrideConfig>>({});
@@ -584,11 +783,13 @@ const producerModal = reactive({ visible: false, name: '', works: [] as SeriesIt
 const updatePillText = computed(() => {
   if (updateStatus.status === 'available' && updateStatus.update) return `发现新版 v${updateStatus.update.versionName}`;
   if (updateStatus.status === 'downloading') return `下载中 ${updateStatus.progress}%`;
-  return 'v1.0.4 · 检查更新';
+  return `v${appVersion} · 检查更新`;
 });
 
 const activeFavorites = computed(() =>
   (account.signedIn ? cloudFavorites.value : localFavorites.value).filter(s => !hiddenIds.value.has(s.id)));
+const activeHistory = computed(() =>
+  mergeHistory(cloudHistory.value, localHistory.value, hiddenIds.value, account.signedIn));
 const isCurrentFavorite = computed(() =>
   Boolean(currentSeries.value && activeFavorites.value.some((f) => f.id === currentSeries.value?.id)),
 );
@@ -644,7 +845,48 @@ function selectNav(id: NavKey) {
   nav.value = id;
   if (id === 'theater' && !discoveryItems.value.length) void loadDiscovery(true);
   if (id === 'ranking' && !rankItems.value.length) void loadRanking(rankBoard.value);
-  if (id === 'library' || id === 'extras') void refreshAllAccountAndExtras();
+  if (['favorites', 'history', 'reservations', 'extras', 'profile'].includes(id)) void refreshAllAccountAndExtras(false);
+}
+
+function coverSrc(rawUrl?: string): string {
+  if (!rawUrl || failedCovers.has(rawUrl)) return '';
+  return resolveCoverUrl(rawUrl, coverProxy.baseUrl, coverProxy.token);
+}
+
+function onCoverError(rawUrl?: string) {
+  if (rawUrl) failedCovers.add(rawUrl);
+}
+
+function formatProgressTime(ms: number): string {
+  const sec = Math.max(0, Math.floor((ms || 0) / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function formatHistoryTime(ts: number): string {
+  if (!ts || ts <= 0) return '最近观看';
+  const diffSec = Math.floor((Date.now() - ts) / 1000);
+  if (diffSec < 60) return '刚刚';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function hasLocalHistory(seriesId: string): boolean {
+  return localHistory.value.some(h => h.series.id === seriesId);
+}
+
+function onFullscreenChange() {
+  isFullscreen.value = document.fullscreenElement === playerStageRef.value;
+}
+
+function togglePlayerFullscreen() {
+  const el = playerStageRef.value;
+  if (!el) return;
+  if (!document.fullscreenElement) void el.requestFullscreen();
+  else void document.exitFullscreen();
 }
 
 const busy = reactive(new Set<string>());
@@ -684,7 +926,7 @@ async function loadFeed(reset = false) {
       const item = feedItems.value[next];
       if (item) {
         feedIndex.value = next;
-        void openSeries(item);
+        void openSeries(item, 0, 0);
         return;
       }
     }
@@ -713,9 +955,25 @@ function stepFeed(delta: number) {
   if (next < 0 || feedLoading) return;
   if (next < feedItems.value.length) {
     feedIndex.value = next;
-    void openSeries(feedItems.value[next]);
+    void openSeries(feedItems.value[next], 0, 0);
   } else if (feedMore) void loadFeed(false);
   else notifyToast('没有更多推荐');
+}
+
+function upsertLocalHistoryMemory(series: SeriesItem, epId: string, epIdx: number, posMs: number) {
+  const updatedAt = Date.now();
+  const next = localHistory.value.filter(h => h.series.id !== series.id);
+  next.unshift({ series, episodeId: epId, episodeIndex: epIdx, positionMs: posMs, updatedAt, source: 'local' });
+  localHistory.value = next;
+}
+
+function flushCurrentProgress() {
+  const series = currentSeries.value, session = playSession.value;
+  const epId = currentEpisodes.value[episodeIndex.value];
+  if (!series || !session || !epId || lastPosition <= 0) return;
+  upsertLocalHistoryMemory(series, epId, episodeIndex.value, lastPosition);
+  void bridgeApi.uploadProgress(series, epId, episodeIndex.value, lastPosition, session.durationMs ?? 0, currentEpisodes.value.length)
+    .catch(() => undefined);
 }
 
 function retire(session: OpenedPlaySession | null) {
@@ -723,6 +981,7 @@ function retire(session: OpenedPlaySession | null) {
 }
 
 function clearEpisode() {
+  flushCurrentProgress();
   playRequestSeq++;
   retire(playSession.value);
   playSession.value = null;
@@ -734,6 +993,7 @@ function clearEpisode() {
 }
 
 function invalidateSeries() {
+  screenLocked.value = false;
   ++feedSeq;
   feedLoading = false;
   ++seriesRequestSeq;
@@ -749,7 +1009,10 @@ function invalidateSeries() {
 }
 
 watch(nav, (page, previous) => {
-  if (previous === 'feed') invalidateSeries();
+  if (previous === 'feed') {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    invalidateSeries();
+  }
   clearSuggestions();
   if (page === 'feed') queueMicrotask(() => {
     if (nav.value === 'feed' && !currentSeries.value && !opening.value && !feedLoading) retryOpen();
@@ -761,14 +1024,25 @@ function retryOpen() {
   else void loadFeed(true);
 }
 
-async function openSeries(series: SeriesItem, epIdx = 0, seekMs = 0) {
+async function openSeries(series: SeriesItem, epIdx?: number, seekMs?: number) {
   if (hiddenIds.value.has(series.id)) return notifyToast('此剧已隐藏');
+  let targetEp = epIdx ?? 0;
+  let targetSeek = seekMs ?? 0;
+  let autoResumed = false;
+  if (epIdx === undefined && seekMs === undefined) {
+    const hist = activeHistory.value.find(h => h.series.id === series.id);
+    if (hist && (hist.episodeIndex > 0 || hist.positionMs > 3000)) {
+      targetEp = hist.episodeIndex;
+      targetSeek = hist.positionMs;
+      autoResumed = true;
+    }
+  }
   nav.value = 'feed';
   invalidateSeries();
   const seq = seriesRequestSeq;
   intended = series;
-  intendedIndex = epIdx;
-  lastPosition = seekMs;
+  intendedIndex = targetEp;
+  lastPosition = targetSeek;
   opening.value = true;
   playerLoadingMsg.value = '正在获取《' + series.title + '》剧集列表…';
   try {
@@ -777,7 +1051,9 @@ async function openSeries(series: SeriesItem, epIdx = 0, seekMs = 0) {
     if (detail.series.id !== series.id || !detail.episodes.length) throw new Error('未取得匹配的可播放剧集');
     currentSeries.value = detail.series;
     currentEpisodes.value = detail.episodes;
-    void playEpisode(Math.max(0, Math.min(epIdx, detail.episodes.length - 1)), seekMs);
+    const boundedEp = Math.max(0, Math.min(targetEp, detail.episodes.length - 1));
+    if (autoResumed) notifyToast(`已自动续播至第 ${boundedEp + 1} 集`);
+    void playEpisode(boundedEp, targetSeek);
     void loadRelated();
   } catch (err) {
     if (seq !== seriesRequestSeq) return;
@@ -815,6 +1091,33 @@ function detectDirectHevcSupport(): boolean {
 }
 
 const failedProfiles = new Set<string>();
+const failedTierUrls = reactive(new Set<string>());
+const avoidVvcSeriesIds = reactive(new Set<string>());
+let activeEpisodeKey = '';
+
+function isVvcCodec(codec?: string): boolean {
+  return /^(vvc|bvc2|bytevc2|vvc1|vvi1)$/i.test((codec || '').trim());
+}
+
+function pickNextCompatibleTier(tiers: RenditionTier[], excludeUrls: Set<string>, excludeActiveUrl?: string): RenditionTier | undefined {
+  return [...tiers]
+    .filter(t => t.url && t.url !== excludeActiveUrl && !excludeUrls.has(t.url))
+    .sort((a, b) => {
+      const aVvc = isVvcCodec(a.codec) ? 1 : 0;
+      const bVvc = isVvcCodec(b.codec) ? 1 : 0;
+      if (aVvc !== bVvc) return aVvc - bVvc;
+      if (b.quality !== a.quality) return b.quality - a.quality;
+      if (a.requiresTranscode !== b.requiresTranscode) return Number(a.requiresTranscode) - Number(b.requiresTranscode);
+      return b.bitrate - a.bitrate;
+    })[0];
+}
+
+const hasAlternativeTier = computed(() => {
+  const session = playSession.value;
+  if (!session) return false;
+  return Boolean(pickNextCompatibleTier(session.tiers, failedTierUrls, session.activeTier?.url));
+});
+
 function hevcTracks(session: OpenedPlaySession) {
   return session.tracks.filter(t => /^(hvc1|hev1|hevc|h265|bytevc1)$/i.test(t.fourcc));
 }
@@ -824,6 +1127,10 @@ async function playEpisode(idx: number, seekMs = 0, tier?: RenditionTier, force 
   const series = currentSeries.value;
   const episodeId = currentEpisodes.value[idx];
   if (!series || !episodeId || hiddenIds.value.has(series.id)) return;
+  if (episodeId !== activeEpisodeKey) {
+    failedTierUrls.clear();
+    activeEpisodeKey = episodeId;
+  }
   const previous = playSession.value;
   const replacing = previous?.episodeId === episodeId && idx === episodeIndex.value;
   if (!replacing) {
@@ -837,8 +1144,17 @@ async function playEpisode(idx: number, seekMs = 0, tier?: RenditionTier, force 
   opening.value = true;
   openFailed.value = false;
   playerLoadingMsg.value = '正在协商第 ' + (idx + 1) + ' 集播放流…';
-  const request = { episodeId, maxQuality: tier?.quality || 1080, exactUrl: tier?.url, codec: tier?.codec,
-    bitrate: tier?.bitrate, forceTranscode: force, allowDirectHevc: !force && allowDirectHevc.value };
+  const request = {
+    episodeId,
+    maxQuality: tier?.quality || 1080,
+    exactUrl: tier?.url,
+    codec: tier?.codec,
+    bitrate: tier?.bitrate,
+    forceTranscode: force,
+    allowDirectHevc: !force && allowDirectHevc.value,
+    avoidVvc: !tier && avoidVvcSeriesIds.has(series.id),
+    nextEpisodeIds: currentEpisodes.value.slice(idx + 1, idx + 3),
+  };
   try {
     const opened = await bridgeApi.openPlay(request).catch(err => {
       if (!current() || !(err instanceof BridgeError) || err.failure.code !== 'SOURCE_EXPIRED') throw err;
@@ -878,14 +1194,42 @@ function ownsStream(id: string) {
   return session?.streamId === id && session.episodeId === currentEpisodes.value[episodeIndex.value];
 }
 
-function onTheatrePlaybackError(pos: number, id: string) {
+function onTheatrePlaybackError(pos: number, id: string, _detail?: string) {
   const session = playSession.value;
-  if (!session || !ownsStream(id) || session.transcoded || fallbackAttemptedEpKey === session.episodeId) return;
-  fallbackAttemptedEpKey = session.episodeId;
-  for (const track of hevcTracks(session)) failedProfiles.add(track.codecs || track.fourcc);
+  if (!session || !ownsStream(id)) return;
+  if (!session.transcoded) {
+    for (const track of hevcTracks(session)) failedProfiles.add(track.codecs || track.fourcc);
+    if (fallbackAttemptedEpKey !== session.episodeId) {
+      fallbackAttemptedEpKey = session.episodeId;
+      lastPosition = pos;
+      notifyToast('直出解码异常，正在切换兼容转码…');
+      void playEpisode(episodeIndex.value, pos, session.activeTier, true);
+      return;
+    }
+  }
+  const activeUrl = session.activeTier?.url;
+  if (activeUrl) failedTierUrls.add(activeUrl);
+  if (currentSeries.value && (isVvcCodec(session.activeTier?.codec) || isVvcCodec(session.sourceCodec))) {
+    avoidVvcSeriesIds.add(currentSeries.value.id);
+  }
+  const nextTier = pickNextCompatibleTier(session.tiers, failedTierUrls, activeUrl);
+  if (!nextTier) return;
   lastPosition = pos;
-  notifyToast('直出解码异常，正在切换兼容转码…');
-  void playEpisode(episodeIndex.value, pos, session.activeTier, true);
+  notifyToast(`当前片源解码异常，已自动切换至 ${nextTier.label}`);
+  void playEpisode(episodeIndex.value, pos, nextTier, nextTier.requiresTranscode);
+}
+
+function switchNextCompatibleTier() {
+  const session = playSession.value;
+  if (!session || opening.value) return;
+  const activeUrl = session.activeTier?.url;
+  if (activeUrl) failedTierUrls.add(activeUrl);
+  const nextTier = pickNextCompatibleTier(session.tiers, failedTierUrls, activeUrl);
+  if (!nextTier) {
+    notifyToast('暂无更多可切换的兼容片源');
+    return;
+  }
+  void playEpisode(episodeIndex.value, lastPosition, nextTier, nextTier.requiresTranscode);
 }
 
 function onTheatreRetry(force: boolean, id: string) {
@@ -898,7 +1242,12 @@ function switchQualityTier(tier: RenditionTier) {
 }
 
 function onEpisodeEnded(id: string) {
-  if (ownsStream(id) && !opening.value) void playEpisode(episodeIndex.value + 1);
+  if (!ownsStream(id) || opening.value) return;
+  if (episodeIndex.value + 1 < currentEpisodes.value.length) {
+    void playEpisode(episodeIndex.value + 1);
+  } else {
+    notifyToast(`《${currentSeries.value?.title ?? '本剧'}》共 ${currentEpisodes.value.length} 集已全部播完`);
+  }
 }
 
 let lastProgressSyncAt = 0;
@@ -908,7 +1257,9 @@ function onPlayProgress(posMs: number, durMs: number, id: string) {
   void loadDanmakuWindow();
   if (Date.now() - lastProgressSyncAt < 8000) return;
   lastProgressSyncAt = Date.now();
-  void bridgeApi.uploadProgress(currentSeries.value, currentEpisodes.value[episodeIndex.value], episodeIndex.value,
+  const epId = currentEpisodes.value[episodeIndex.value];
+  if (epId) upsertLocalHistoryMemory(currentSeries.value, epId, episodeIndex.value, posMs);
+  void bridgeApi.uploadProgress(currentSeries.value, epId, episodeIndex.value,
     posMs, durMs, currentEpisodes.value.length).catch(() => undefined);
 }
 
@@ -973,7 +1324,7 @@ function onSearchInput() {
     void bridgeApi.suggest(kw).then(res => {
       if (searchText.value.trim() === kw) suggestions.value = res.items.slice(0, 8);
     }).catch(() => undefined);
-  }, 250);
+  }, 180);
 }
 
 async function runSearch(kw: string, page: number) {
@@ -982,6 +1333,7 @@ async function runSearch(kw: string, page: number) {
   const seq = ++searchSeq;
   clearSuggestions();
   searching = true;
+  theaterLoading.value = true;
   searchText.value = searchKeyword.value = q;
   nav.value = 'theater';
   theaterMode.value = 'search';
@@ -995,7 +1347,10 @@ async function runSearch(kw: string, page: number) {
   } catch (err) {
     if (seq === searchSeq) notifyToast(message(err) + '，点击搜索刷新首页');
   } finally {
-    if (seq === searchSeq) searching = false;
+    if (seq === searchSeq) {
+      searching = false;
+      theaterLoading.value = false;
+    }
   }
 }
 
@@ -1003,6 +1358,7 @@ async function loadDiscovery(reset: boolean) {
   if (!reset && (discovering || !discoveryNext.value)) return;
   const seq = ++discoverySeq;
   discovering = true;
+  theaterLoading.value = true;
   if (reset) { discoveryItems.value = []; discoveryNext.value = null; }
   try {
     const res = await bridgeApi.getDiscovery({ ...discoveryParams, ...discoveryNext.value });
@@ -1013,7 +1369,10 @@ async function loadDiscovery(reset: boolean) {
   } catch (err) {
     if (seq === discoverySeq) notifyToast(message(err));
   } finally {
-    if (seq === discoverySeq) discovering = false;
+    if (seq === discoverySeq) {
+      discovering = false;
+      theaterLoading.value = false;
+    }
   }
 }
 
@@ -1030,49 +1389,93 @@ async function loadRanking(board: 'ALL' | 'REAL' | 'COMIC' | 'AI') {
   rankBoard.value = board;
   rankTopic.value = '';
   const seq = ++rankSeq;
+  rankLoading.value = true;
   rankTopics.value = [];
   rankItems.value = [];
   const res = await bridgeApi.getRanking(board).catch(err => {
     if (seq === rankSeq) notifyToast(message(err));
   });
+  if (seq === rankSeq) rankLoading.value = false;
   if (!res || seq !== rankSeq) return;
   rankItems.value = mergeSeries([], res.items, hiddenIds.value);
   rankTopics.value = res.topics;
   rankPositions.value = res.positions;
 }
 
-let accountSeq = 0, onlineOffset = 0, pendingOffset = 0;
+let accountSeq = 0, onlineOffset = 0, pendingOffset = 0, lastAccountSyncAt = 0;
 const saveQueues = new Map<string, Promise<void>>();
 let overrideRevision = 0;
-async function refreshAllAccountAndExtras() {
+async function refreshAllAccountAndExtras(force = true) {
+  if (!force && lastAccountSyncAt > 0 && Date.now() - lastAccountSyncAt < 15000) return;
   const seq = ++accountSeq, revision = overrideRevision;
+  cloudLoading.value = true;
   try {
     const [st, ex] = await Promise.all([bridgeApi.accountStatus(), bridgeApi.getExtrasState()]);
     if (seq !== accountSeq) return;
     account.signedIn = st.signedIn;
     account.nickname = st.profile?.nickname ?? '';
     localFavorites.value = ex.localFavorites;
+    localHistory.value = ex.localHistory;
     bookmarks.value = ex.bookmarks;
     hiddenList.value = ex.hidden;
     if (revision === overrideRevision && !saveQueues.size) overridesMap.value = ex.overrides;
     tvConsoleUrl.value = ex.tvConsoleUrl;
     if (!st.signedIn) {
       cloudFavorites.value = [];
+      cloudHistory.value = [];
       cloudReservations.value = [];
       reservationsHasMore.value = false;
+      lastAccountSyncAt = Date.now();
       return;
     }
     const cloud = await bridgeApi.getCloud();
     if (seq !== accountSeq) return;
     if (cloud.partial) notifyToast('部分云端数据未同步，请稍后刷新');
     cloudFavorites.value = cloud.favorites;
+    cloudHistory.value = cloud.history;
     cloudReservations.value = cloud.reservations;
     onlineOffset = cloud.onlineOffset;
     pendingOffset = cloud.pendingOffset;
     reservationsHasMore.value = cloud.reservationsHasMore;
+    lastAccountSyncAt = Date.now();
   } catch (err) {
     if (seq === accountSeq) notifyToast(message(err));
+  } finally {
+    if (seq === accountSeq) cloudLoading.value = false;
   }
+}
+
+async function logoutAccount() {
+  await guarded('logout', async () => {
+    await bridgeApi.logout();
+    lastAccountSyncAt = 0;
+    await refreshAllAccountAndExtras(true);
+    notifyToast('已退出红果账号');
+  });
+}
+
+function removeFavoriteItem(series: SeriesItem) {
+  void guarded('favorite:' + series.id, async () => {
+    await bridgeApi.toggleFavorite(series, false);
+    await refreshAllAccountAndExtras(true);
+    notifyToast(`已取消收藏《${series.title}》`);
+  });
+}
+
+function deleteHistoryItem(seriesId: string) {
+  void guarded('history:' + seriesId, async () => {
+    await bridgeApi.removeLocalHistory(seriesId);
+    localHistory.value = localHistory.value.filter(h => h.series.id !== seriesId);
+    notifyToast('已删除该条本机观看记录');
+  });
+}
+
+function clearLocalHistoryItems() {
+  void guarded('history:clear', async () => {
+    await bridgeApi.clearLocalHistory();
+    localHistory.value = [];
+    notifyToast('已清空本机观看历史');
+  });
 }
 
 async function guarded(key: string, action: () => Promise<void>) {
@@ -1320,11 +1723,17 @@ async function initialize() {
   const seq = ++initSeq, owner = seriesRequestSeq;
   bridgeFailed.value = false;
   try {
+    const cfg = window.hongguoDesktop
+      ? await window.hongguoDesktop.getBridgeConfig()
+      : { baseUrl: new URLSearchParams(window.location.search).get('bridge') ?? 'http://127.0.0.1:46520', token: '' };
     const h = await bridgeApi.getHealth();
     if (seq !== initSeq) return;
     Object.assign(health, h);
+    coverProxy.baseUrl = cfg.baseUrl;
+    coverProxy.token = h.coverToken || '';
+    failedCovers.clear();
     if (owner === seriesRequestSeq && nav.value === 'feed' && !feedLoading) retryOpen();
-    void refreshAllAccountAndExtras();
+    void refreshAllAccountAndExtras(true);
     void bridgeApi.relayStatus().then(rs => {
       if (seq === initSeq) { Object.assign(relayInfo, rs); relayPort.value = rs.port; }
     }).catch(err => notifyToast(message(err)));
@@ -1340,6 +1749,7 @@ let unsubUpdater: (() => void) | null = null;
 onMounted(async () => {
   window.addEventListener('keydown', closeOverlay);
   window.addEventListener('app-error', reportError);
+  document.addEventListener('fullscreenchange', onFullscreenChange);
   if (window.hongguoDesktop) {
     unsubUpdater = window.hongguoDesktop.onUpdateEvent((ev) => {
       updateStatus.status = ev.status;
@@ -1388,6 +1798,7 @@ onBeforeUnmount(() => {
   clearSuggestions();
   window.removeEventListener('keydown', closeOverlay);
   window.removeEventListener('app-error', reportError);
+  document.removeEventListener('fullscreenchange', onFullscreenChange);
   unsubUpdater?.();
   unsubBridge?.();
 });
@@ -1494,20 +1905,22 @@ onBeforeUnmount(() => {
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  padding: 10px 6px;
-  gap: 6px;
+  padding: 8px 6px;
+  gap: 4px;
+  overflow-y: auto;
 }
 .rail-btn {
   background: transparent;
   border: none;
   color: var(--text-sub);
   border-radius: 10px;
-  padding: 10px 4px;
+  padding: 8px 4px;
   cursor: pointer;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+  flex-shrink: 0;
 }
 .rail-btn.active {
   background: var(--accent-soft);
@@ -1536,6 +1949,16 @@ onBeforeUnmount(() => {
   flex-direction: column;
   min-width: 0;
 }
+.player-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: #000;
+}
+.player-stage.fullscreen {
+  width: 100%;
+  height: 100%;
+}
 .subbar {
   display: flex;
   align-items: center;
@@ -1552,6 +1975,8 @@ onBeforeUnmount(() => {
 .player-placeholder {
   flex: 1;
   display: flex;
+  flex-direction: column;
+  gap: 10px;
   align-items: center;
   justify-content: center;
   color: var(--text-sub);
@@ -1590,18 +2015,57 @@ onBeforeUnmount(() => {
 .poster-card {
   padding: 8px;
   cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease;
+}
+.poster-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 79, 51, 0.5);
+}
+.poster-wrap {
+  position: relative;
 }
 .poster-img {
+  display: block;
   width: 100%;
   height: 224px;
   object-fit: cover;
   border-radius: 6px;
   background: var(--bg-surface);
 }
+.poster-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text-sub);
+  background: linear-gradient(155deg, #252c3f, #151923);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+}
+.card-corner-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(13, 15, 20, 0.78);
+  color: #f4f6fa;
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.card-corner-btn:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+}
 .poster-title {
   font-size: 13px;
   font-weight: 600;
-  margin-top: 6px;
+  margin-top: 8px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1609,7 +2073,17 @@ onBeforeUnmount(() => {
 .poster-sub {
   font-size: 11px;
   color: var(--text-sub);
-  margin-top: 2px;
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.loading-tag {
+  font-size: 12px;
+  color: var(--text-sub);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-surface);
 }
 .row-list {
   display: flex;
@@ -1622,6 +2096,52 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+.history-row {
+  cursor: pointer;
+}
+.history-row:hover {
+  border-color: rgba(255, 79, 51, 0.45);
+}
+.row-media {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.row-thumb {
+  width: 52px;
+  height: 70px;
+  object-fit: cover;
+  border-radius: 6px;
+  display: block;
+  flex-shrink: 0;
+  background: var(--bg-surface);
+}
+.row-thumb-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-sub);
+  background: linear-gradient(155deg, #252c3f, #151923);
+}
+.source-pill {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--bg-surface);
+  color: var(--text-sub);
+  border: 1px solid var(--border);
+}
+.source-pill.online {
+  background: var(--accent-soft);
+  color: #ff9f8e;
+  border-color: rgba(255, 79, 51, 0.45);
 }
 .row-title {
   font-size: 14px;

@@ -51,18 +51,18 @@
           "deviceSupport": "Windows 10 / Windows 11 (64 位)，免配 Java / FFmpeg 环境变量",
           "downloadUrl": "/hongguotv/desktop/HongGuo-Desktop-Setup.exe",
           "manifestUrl": "/hongguotv/desktop/manifest.json",
-          "fallbackVersion": "1.0.6",
-          "fallbackSizeText": "约 166.63 MB",
+          "fallbackVersion": "1.0.7",
+          "fallbackSizeText": "约 166.67 MB",
           "installSteps": [
             "1. 点击上方「免费下载最新版」获取中文安装向导 HongGuo-Desktop-Setup.exe。",
             "2. 双击安装程序（若出现 Windows SmartScreen 筛选提示，点击「更多信息」→「仍要运行」），按中文向导选择安装路径即可完成，已内置精简运行环境与 FFmpeg 8 解码器，无需额外安装任何依赖。",
             "3. 覆盖升级安装会自动保留您的登录记录与本地设置；软件启动后仅在检测到服务器有新版时温和提示一次升级。"
           ],
           "features": [
-            "Vue 3 + Electron 暗色影院 & 抗 DNS 异常：集成系统 DNS 失败自动回退阿里/腾讯公共 DoH 解析（带内网安全过滤与 TTL 缓存）；全局搜索、置顶画中画小窗、托盘驻留、换集抗竞态及缓冲/暂停期时钟防误判。",
-            "1080P HEVC 原生直出 + FFmpeg 8 VVC 实时转码：集成核心复用 Cipher 零拷贝解密与 2MB 本地流式分块、补充 avoid_negative_ts 与 aresample 音画时间戳对齐参数，并保留 WebGL2 CAS 锐化防黑屏回退与人声清晰增益。",
-            "TV 画质伴机 & 投屏：在「伴机」页一键启动伴机转码服务（46521 端口，默认生成随机安全配对令牌），助老旧电视畅播高码率与 ByteVC2 剧集。",
-            "HTTPS 主备升级与安全退出：优先 HTTPS 加密检查与下载更新并支持 IP 备用自动回退、静默后台检测偶发断网不打扰、本地校验 RSA-2048 数字签名，退出带硬截止保护防桥接挂死。"
+            "HEIC 封面本地高速转码代理 & 独立收藏/历史/预约页：新增本地白名单图片代理与 FFmpeg HEIC->JPEG 双层缓存，彻底修复剧库/榜单/收藏封面破图；左侧导航独立提供「收藏」「历史」「预约」，云端+本机观看历史合并排序与一键断点续播。",
+            "全屏连播保活 + 红果同款锁屏 + 底栏选集：采用持久全屏舞台根治自动/手动换集退出全屏，播放时控制栏自动隐藏；新增屏幕右侧悬浮锁按钮与底栏锁屏防误触，下集旁新增选集浮层抽屉并支持千集短剧 50 集分组。",
+            "1080P HEVC 原生直出 + ByteVC2/VVC 智能避让与全链路加速：同画质优先标准 HEVC/H.264，解码异常自动切换兼容片源；核心并发榜单/分集目录、TTL 缓存预热、4 路云端同步与下一集流预取，大幅降低查询与换集卡顿。",
+            "TV 画质伴机、HTTPS 主备升级与账号管理：支持 46521 端口局域网伴机转码、WebGL2 CAS 锐化与人声清晰增益、设置页账号退出登录与 RSA-2048 数字签名安全更新。"
           ]
         },
         {

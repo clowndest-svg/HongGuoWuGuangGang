@@ -22,7 +22,41 @@ private fun rankingJson(row: ComicRanking) = json(
     "totalPages" to row.totalPages, "updatedText" to row.updatedText,
 )
 
-/** 桌面目录接口只负责请求参数、连续分页会话与 core 模型的 JSON 输出。 */
+/** 有界线程安全 TTL 缓存，保留原始目录模型以便读取时实时过滤隐藏作品。 */
+internal class TtlCache<V : Any>(
+    private val maxEntries: Int,
+    private val ttlMs: Long,
+    private val clockMs: () -> Long = System::currentTimeMillis,
+) {
+    private data class Entry<V>(val value: V, val expiresAtMs: Long)
+
+    private val map = object : LinkedHashMap<String, Entry<V>>(maxEntries + 4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry<V>>?): Boolean =
+            size > maxEntries
+    }
+
+    @Synchronized
+    fun get(key: String): V? {
+        val entry = map[key] ?: return null
+        if (clockMs() >= entry.expiresAtMs) {
+            map.remove(key)
+            return null
+        }
+        return entry.value
+    }
+
+    @Synchronized
+    fun put(key: String, value: V) {
+        map[key] = Entry(value, clockMs() + ttlMs)
+    }
+
+    @Synchronized
+    fun remove(key: String) {
+        map.remove(key)
+    }
+}
+
+/** 桌面目录接口只负责请求参数、连续分页会话、热缓存与 core 模型的 JSON 输出。 */
 internal class CatalogApi(
     private val repository: ContentRepository,
     private val local: LocalState,
@@ -33,6 +67,13 @@ internal class CatalogApi(
     private var feedAccount: AccountCredentials? = null
     private val publicComments = PublicComments(repository.http)
     private val timedComments = TimedComments(repository.http, playbackDevice)
+
+    private val discoveryCache = TtlCache<FilteredDiscoveryPage>(24, 120_000L)
+    private val rankingCache = TtlCache<RankSnapshot>(8, 300_000L)
+    private val detailCache = TtlCache<Detail>(80, 180_000L)
+    private val relatedCache = TtlCache<List<RelatedWork>>(80, 300_000L)
+    private val searchCache = TtlCache<CatalogPage>(32, 90_000L)
+    private val suggestCache = TtlCache<List<String>>(64, 180_000L)
 
     private val pending = mutableMapOf<String, RequestScope>()
 
@@ -45,6 +86,18 @@ internal class CatalogApi(
         } finally {
             if (!synchronized(pending) { pending.remove(key, scope) })
                 throw HttpFailure(409, "查询已被更新", "STALE_REQUEST")
+        }
+    }
+
+    fun prewarm() {
+        runCatching {
+            val defaultSelection = DiscoverySelection(emptyMap())
+            val page = repository.filteredDiscovery(defaultSelection, null, fresh = false)
+            discoveryCache.put(discoveryCacheKey(defaultSelection), page)
+        }
+        runCatching {
+            val rank = repository.rankSnapshot(RankBoard.ALL, false)
+            rankingCache.put(RankBoard.ALL.name, rank)
         }
     }
 
@@ -79,11 +132,23 @@ internal class CatalogApi(
         return catalog(result.copy(hasMore = feed.hasMore && page < 100))
     }
 
+    private fun discoveryCacheKey(selection: DiscoverySelection): String =
+        selection.values.entries.sortedBy { it.key }.joinToString("&") { "${it.key}=${it.value}" }
+
     fun discovery(query: Map<String, String>) = latest("discovery") {
         val selection = DiscoverySelection(query.filterKeys { it in DiscoverySelection.labels }.filterValues(String::isNotBlank))
         val offset = query.number("offset", 0, 0..Int.MAX_VALUE)
+        val fresh = query["fresh"] == "1"
         val cursor = if (offset == 0) null else DiscoveryCursor(offset, query.required("session"), query.number("page", 2, 2..100))
-        val result = repository.filteredDiscovery(selection, cursor)
+        val key = discoveryCacheKey(selection)
+        val result = if (cursor == null && !fresh) {
+            discoveryCache.get(key) ?: repository.filteredDiscovery(selection, null, fresh = false).also {
+                discoveryCache.put(key, it)
+            }
+        } else {
+            if (cursor == null && fresh) discoveryCache.remove(key)
+            repository.filteredDiscovery(selection, cursor, fresh = fresh)
+        }
         val nextObj = result.next?.let { json("offset" to it.offset, "session" to it.session, "page" to it.page) }
         json(
             "items" to rows(result.items), "hasMore" to (result.next != null),
@@ -97,17 +162,41 @@ internal class CatalogApi(
     }
 
     fun search(query: Map<String, String>) = latest("search") {
-        catalog(repository.searchAll(query.required("keyword", 80), query.number("page", 1, 1..100),
-            parallelTabs = true, skipBlockedWebsite = true))
+        val keyword = query.required("keyword", 80)
+        val page = query.number("page", 1, 1..100)
+        val fresh = query["fresh"] == "1"
+        val key = keyword.lowercase()
+        val result = if (page == 1 && !fresh) {
+            searchCache.get(key) ?: repository.searchAll(
+                keyword, page, parallelTabs = true, skipBlockedWebsite = true,
+            ).also { searchCache.put(key, it) }
+        } else {
+            if (page == 1 && fresh) searchCache.remove(key)
+            repository.searchAll(keyword, page, parallelTabs = true, skipBlockedWebsite = true)
+        }
+        catalog(result)
     }
 
     fun suggest(query: Map<String, String>) = latest("suggest") {
-        json("items" to JSONArray(repository.searchSuggestions(query.required("keyword", 80))))
+        val keyword = query.required("keyword", 80)
+        val key = keyword.lowercase()
+        val list = suggestCache.get(key) ?: repository.searchSuggestions(keyword).also {
+            suggestCache.put(key, it)
+        }
+        json("items" to JSONArray(list))
     }
 
     fun ranking(query: Map<String, String>) = latest("ranking") {
         val board = RankBoard.valueOf((query["board"] ?: "ALL").uppercase())
-        val rank = repository.rankSnapshot(board, query["fresh"] == "1")
+        val fresh = query["fresh"] == "1"
+        val rank = if (!fresh) {
+            rankingCache.get(board.name) ?: repository.rankSnapshot(board, false).also {
+                rankingCache.put(board.name, it)
+            }
+        } else {
+            rankingCache.remove(board.name)
+            repository.rankSnapshot(board, true).also { rankingCache.put(board.name, it) }
+        }
         val rJson = rankingJson(rank.ranking)
         json(
             "board" to board.name,
@@ -121,7 +210,14 @@ internal class CatalogApi(
     fun detail(query: Map<String, String>) = latest("detail") {
         val id = query.id("seriesId")
         val fresh = query["fresh"] == "1"
-        val detail = repository.detail(id, fresh)
+        val detail = if (!fresh) {
+            detailCache.get(id) ?: repository.detail(id, fresh = false, parallelDirectory = true).also {
+                detailCache.put(id, it)
+            }
+        } else {
+            detailCache.remove(id)
+            repository.detail(id, fresh = true, parallelDirectory = true).also { detailCache.put(id, it) }
+        }
         // 旧客户端保留内联结果，4B 用 includeRelated=0 独立加载关联作品。
         val result = if (query["includeRelated"] == "0") emptyRelated()
             else runCatching { relatedRows(detail.series, fresh) }.getOrElse {
@@ -134,12 +230,27 @@ internal class CatalogApi(
 
     fun related(query: Map<String, String>) = latest("related") {
         val id = query.id("seriesId")
-        relatedRows(repository.detail(id).series, query["fresh"] == "1").put("seriesId", id)
+        val fresh = query["fresh"] == "1"
+        val detail = if (!fresh) {
+            detailCache.get(id) ?: repository.detail(id, fresh = false, parallelDirectory = true).also {
+                detailCache.put(id, it)
+            }
+        } else {
+            repository.detail(id, fresh = true, parallelDirectory = true).also { detailCache.put(id, it) }
+        }
+        relatedRows(detail.series, fresh).put("seriesId", id)
     }
 
     private fun relatedRows(current: Series, fresh: Boolean): JSONObject {
-        val visible = repository.related(current.id, fresh).filterNot { local.hidden(it.series.id) }
-            .distinctBy { it.series.id }
+        val raw = if (!fresh) {
+            relatedCache.get(current.id) ?: repository.related(current.id, false).also {
+                relatedCache.put(current.id, it)
+            }
+        } else {
+            relatedCache.remove(current.id)
+            repository.related(current.id, true).also { relatedCache.put(current.id, it) }
+        }
+        val visible = raw.filterNot { local.hidden(it.series.id) }.distinctBy { it.series.id }
         val ordered = RelatedWorks.ordered(current, visible)
         return json("related" to JSONArray(ordered.map(::relatedJson)),
             "nextUpcomingSeason" to RelatedWorks.nextUpcomingSeason(current, ordered)?.let(::relatedJson))
@@ -148,7 +259,10 @@ internal class CatalogApi(
     fun producer(query: Map<String, String>): JSONObject {
         val id = query.id("seriesId")
         val producer = repository.producer(id) ?: return json("producer" to null, "items" to JSONArray(), "works" to JSONArray())
-        val works = repository.relatedProducerWorks(producer, repository.detail(id).series)
+        val currentSeries = detailCache.get(id)?.series ?: repository.detail(id, parallelDirectory = true).also {
+            detailCache.put(id, it)
+        }.series
+        val works = repository.relatedProducerWorks(producer, currentSeries)
         val worksArr = rows(works)
         return json("producer" to json("id" to producer.id, "name" to producer.name), "items" to worksArr, "works" to worksArr)
     }

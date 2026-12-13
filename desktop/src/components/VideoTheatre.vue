@@ -2,7 +2,10 @@
   <div
     ref="containerRef"
     class="theatre-wrap"
+    :class="{ 'controls-hidden': !locked && !controlsVisible, 'is-fullscreen': isFullscreen }"
     tabindex="-1"
+    @mousemove="wakeControls(false)"
+    @mouseleave="scheduleControlsHide(600)"
     @wheel.prevent="onWheel"
   >
     <video
@@ -40,6 +43,7 @@
       <div class="status-desc">{{ videoErrorText }}</div>
       <div class="status-actions">
         <button class="btn btn-primary" @click="emit('retryPlayback', false, streamId)">重试播放</button>
+        <button v-if="hasAlternativeTier" class="btn" @click="emit('switchCompatible')">切换兼容片源</button>
         <button class="btn" @click="emit('retryPlayback', true, streamId)">强制兼容转码</button>
       </div>
     </div>
@@ -62,7 +66,7 @@
     </div>
 
     <!-- 顶部浮层信息 & 下一季一键预约提醒 -->
-    <div class="top-overlay">
+    <div v-if="!locked" class="top-overlay" :class="{ faded: !controlsVisible }">
       <div class="badge-group">
         <span class="title-pill">{{ seriesTitle }} · 第 {{ episodeIndex + 1 }}/{{ totalEpisodes }} 集</span>
         <span v-if="activeTierLabel" class="quality-pill">{{ activeTierLabel }}</span>
@@ -81,11 +85,74 @@
       </div>
     </div>
 
+    <!-- 红果同款右侧悬浮锁屏按钮（锁定时仅保留此按钮供解锁，全屏/普通均可一键防误触） -->
+    <button
+      v-if="locked || controlsVisible"
+      type="button"
+      class="floating-lock-btn"
+      :class="{
+        locked,
+        'hud-bright': !locked || lockHudVisible,
+        'hud-dim': locked && !lockHudVisible,
+      }"
+      :title="locked ? '点击解锁屏幕 (L)' : '锁屏防误触 (L)'"
+      @click.stop="toggleLock"
+    >
+      <svg v-if="locked" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="4" y="11" width="16" height="10" rx="2" />
+        <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+      </svg>
+      <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="4" y="11" width="16" height="10" rx="2" />
+        <path d="M8 11V7a4 4 0 0 1 7.6-1.7" />
+      </svg>
+      <span v-if="locked && lockHudVisible" class="lock-btn-text">已锁屏 · 点击解锁</span>
+    </button>
+
+    <div v-if="locked && lockHintVisible" class="boost-toast">
+      画面已锁屏，点击右侧锁图标或按 L 键解锁
+    </div>
+
     <!-- 中央倍速提示 -->
-    <div v-if="holdingBoost" class="boost-toast">2.0× 快放中（松开右方向键恢复）</div>
+    <div v-if="holdingBoost && !locked" class="boost-toast">2.0× 快放中（松开右方向键恢复）</div>
 
     <!-- 底部控制栏与雪碧图预览 -->
-    <div class="bottom-overlay">
+    <div
+      v-if="!locked"
+      class="bottom-overlay"
+      :class="{ faded: !controlsVisible }"
+      @mouseenter="wakeControls(true)"
+      @mouseleave="scheduleControlsHide(1200)"
+    >
+      <div v-if="episodeDrawerOpen" class="episode-drawer card" @click.stop>
+        <div class="ep-drawer-head">
+          <span>选集（共 {{ totalEpisodes }} 集）</span>
+          <button type="button" class="win-btn" @click="episodeDrawerOpen = false">✕</button>
+        </div>
+        <div v-if="drawerRanges.length > 1" class="ep-drawer-ranges">
+          <button
+            v-for="(r, rIdx) in drawerRanges"
+            :key="r.start"
+            class="chip"
+            :class="{ active: rIdx === drawerPage }"
+            @click="drawerPage = rIdx"
+          >
+            {{ r.label }}
+          </button>
+        </div>
+        <div class="ep-drawer-grid">
+          <button
+            v-for="idx in visibleDrawerIndices"
+            :key="idx"
+            class="ep-drawer-btn"
+            :class="{ current: idx === episodeIndex }"
+            @click="chooseEpisodeFromDrawer(idx)"
+          >
+            {{ idx + 1 }}
+          </button>
+        </div>
+      </div>
+
       <div
         v-if="hoverPreview.visible && thumbs"
         class="thumb-preview"
@@ -113,6 +180,14 @@
           <button class="btn btn-primary" @click="togglePlay">{{ isPlaying ? '暂停' : '播放' }}</button>
           <button class="btn" :disabled="episodeIndex <= 0" @click="emit('prevEpisode')">上集</button>
           <button class="btn" :disabled="episodeIndex >= totalEpisodes - 1" @click="emit('nextEpisode')">下集</button>
+          <button
+            v-if="totalEpisodes > 0"
+            class="btn"
+            :class="{ 'btn-primary': episodeDrawerOpen }"
+            @click.stop="toggleEpisodeDrawer"
+          >
+            选集
+          </button>
           <span class="time-text">{{ formatSec(effectiveCurrentTime) }} / {{ formatSec(effectiveDuration) }}</span>
         </div>
 
@@ -127,18 +202,25 @@
           <button class="btn" @click="cycleCas">CAS {{ casLabel }}</button>
           <button class="btn" @click="cycleAudio">人声 {{ audioLabel }}</button>
           <button class="btn" @click="emit('addBookmark', Math.floor(effectiveCurrentTime * 1000), streamId)">书签</button>
+          <button class="btn lock-inline-btn" title="锁屏防误触 (L)" @click="toggleLock">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="4" y="11" width="16" height="10" rx="2" />
+              <path d="M8 11V7a4 4 0 0 1 7.6-1.7" />
+            </svg>
+            <span>锁屏</span>
+          </button>
           <label class="vol-wrap">
-            <span>音量</span>
+            <button type="button" class="mute-btn" @click.prevent="toggleMute">{{ isMuted ? '静音' : '音量' }}</button>
             <input
               type="range"
               min="0"
               max="1"
               step="0.05"
-              :value="volume"
+              :value="isMuted ? 0 : volume"
               @input="onVolumeChange"
             />
           </label>
-          <button class="btn" @click="toggleFullscreen">全屏</button>
+          <button class="btn" @click="toggleFullscreen">{{ isFullscreen ? '退出全屏' : '全屏' }}</button>
         </div>
       </div>
     </div>
@@ -184,21 +266,28 @@ const props = defineProps<{
   speedOverride: number;
   initialPositionMs: number;
   nextUpcomingTitle: string | null;
+  isFullscreen?: boolean;
+  locked?: boolean;
+  hasAlternativeTier?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: 'ended', id: string): void;
   (e: 'prevEpisode'): void;
   (e: 'nextEpisode'): void;
+  (e: 'selectEpisode', index: number): void;
   (e: 'update:casLevel', v: CasLevel): void;
   (e: 'update:audioLevel', v: AudioBoostLevel): void;
   (e: 'update:speed', v: number): void;
+  (e: 'update:locked', v: boolean): void;
+  (e: 'toggleFullscreen'): void;
   (e: 'progress', positionMs: number, durationMs: number, id: string): void;
   (e: 'addBookmark', positionMs: number, id: string): void;
   (e: 'castToTv'): void;
   (e: 'reserveUpcoming'): void;
-  (e: 'playbackError', currentPositionMs: number, id: string): void;
+  (e: 'playbackError', currentPositionMs: number, id: string, detail?: string): void;
   (e: 'retryPlayback', forceTranscode: boolean, id: string): void;
+  (e: 'switchCompatible'): void;
 }>();
 
 const containerRef = ref<HTMLDivElement | null>(null);
@@ -228,6 +317,7 @@ const transcodeOffsetSec = ref(props.transcoded ? resolveInitialOffsetSec() : 0)
 const transcodeSeekNonce = ref(0);
 const hasRenderedFrame = ref(false);
 const volume = ref(preferences.volume);
+const isMuted = ref(false);
 const activeSpeed = ref(props.speedOverride || 1.0);
 const holdingBoost = ref(false);
 const outroTriggered = ref(false);
@@ -235,6 +325,116 @@ let appliedInitialOffset = props.transcoded;
 const fit = ref(preferences.fit);
 watch(fit, value => { preferences.fit = value; });
 watch(volume, value => { preferences.volume = value; });
+
+// 锁屏与控制栏显隐
+const controlsVisible = ref(true);
+const lockHudVisible = ref(false);
+const lockHintVisible = ref(false);
+let controlsHideTimer = 0;
+let lockHudTimer = 0;
+let lockHintTimer = 0;
+
+function scheduleControlsHide(delayMs = 3200) {
+  clearTimeout(controlsHideTimer);
+  if (props.locked || !isPlaying.value || isBuffering.value || videoErrorText.value || episodeDrawerOpen.value || props.blocked) {
+    controlsVisible.value = true;
+    return;
+  }
+  controlsHideTimer = window.setTimeout(() => {
+    if (isPlaying.value && !isBuffering.value && !videoErrorText.value && !episodeDrawerOpen.value && !props.locked) {
+      controlsVisible.value = false;
+    }
+  }, delayMs);
+}
+
+function wakeControls(keepOpen = false) {
+  controlsVisible.value = true;
+  clearTimeout(controlsHideTimer);
+  if (!keepOpen) scheduleControlsHide(3200);
+}
+
+function bumpLockHud(withHint = false) {
+  lockHudVisible.value = true;
+  clearTimeout(lockHudTimer);
+  lockHudTimer = window.setTimeout(() => {
+    lockHudVisible.value = false;
+  }, 3000);
+  if (withHint) {
+    lockHintVisible.value = true;
+    clearTimeout(lockHintTimer);
+    lockHintTimer = window.setTimeout(() => {
+      lockHintVisible.value = false;
+    }, 3000);
+  }
+}
+
+function toggleLock() {
+  const next = !props.locked;
+  emit('update:locked', next);
+  if (next) {
+    episodeDrawerOpen.value = false;
+    hoverPreview.visible = false;
+    releaseBoost();
+    bumpLockHud(false);
+  } else {
+    clearTimeout(lockHudTimer);
+    clearTimeout(lockHintTimer);
+    lockHudVisible.value = false;
+    lockHintVisible.value = false;
+    wakeControls();
+  }
+}
+
+watch(() => props.locked, (isLocked) => {
+  if (isLocked) {
+    episodeDrawerOpen.value = false;
+    hoverPreview.visible = false;
+    releaseBoost();
+    bumpLockHud(false);
+  } else {
+    lockHudVisible.value = false;
+    lockHintVisible.value = false;
+    wakeControls();
+  }
+});
+
+// 播放器内置选集抽屉（全屏模式亦可直接选集）
+const DRAWER_PAGE_SIZE = 50;
+const episodeDrawerOpen = ref(false);
+const drawerPage = ref(0);
+const drawerRanges = computed(() => {
+  const total = props.totalEpisodes;
+  const rows: Array<{ start: number; end: number; label: string }> = [];
+  for (let start = 0; start < total; start += DRAWER_PAGE_SIZE) {
+    const end = Math.min(total, start + DRAWER_PAGE_SIZE);
+    rows.push({ start, end, label: `${start + 1}-${end}` });
+  }
+  return rows;
+});
+const visibleDrawerIndices = computed(() => {
+  const r = drawerRanges.value[drawerPage.value] ?? { start: 0, end: props.totalEpisodes };
+  const list: number[] = [];
+  for (let i = r.start; i < r.end; i++) list.push(i);
+  return list;
+});
+function toggleEpisodeDrawer() {
+  if (props.locked) return;
+  episodeDrawerOpen.value = !episodeDrawerOpen.value;
+  if (episodeDrawerOpen.value) {
+    drawerPage.value = Math.max(0, Math.floor(props.episodeIndex / DRAWER_PAGE_SIZE));
+    wakeControls(true);
+  } else {
+    scheduleControlsHide(3200);
+  }
+}
+function chooseEpisodeFromDrawer(idx: number) {
+  episodeDrawerOpen.value = false;
+  emit('selectEpisode', idx);
+}
+watch([isPlaying, isBuffering, videoErrorText], () => {
+  if (!isPlaying.value || isBuffering.value || videoErrorText.value) wakeControls(true);
+  else scheduleControlsHide(3200);
+});
 const syncText = ref('等待首帧');
 const subtitleVisible = ref(true);
 if (preferences.episode !== props.keyEpisode) {
@@ -410,7 +610,7 @@ function failPlayback(detail: string) {
   isBuffering.value = false;
   videoRef.value?.pause();
   const pos = appliedInitialOffset ? Math.round(effectiveCurrentTime.value * 1000) : props.initialPositionMs;
-  emit('playbackError', pos, props.streamId);
+  emit('playbackError', pos, props.streamId, detail);
 }
 
 async function checkPlayback(reason: 'watch' | 'ended' | 'error') {
@@ -535,6 +735,7 @@ function onLoadedMetadata(ev: Event) {
   if (!v || ev.target !== v) return;
   duration.value = Number.isFinite(v.duration) ? v.duration : 0;
   v.volume = volume.value;
+  v.muted = isMuted.value;
   v.playbackRate = activeSpeed.value;
   if (!appliedInitialOffset) {
     appliedInitialOffset = true;
@@ -605,7 +806,21 @@ function cycleAudio() {
 function onVolumeChange(ev: Event) {
   const val = Number((ev.target as HTMLInputElement).value);
   volume.value = val;
-  if (videoRef.value) videoRef.value.volume = val;
+  isMuted.value = val <= 0;
+  if (videoRef.value) {
+    videoRef.value.volume = val;
+    videoRef.value.muted = isMuted.value;
+  }
+}
+
+function toggleMute() {
+  const v = videoRef.value;
+  isMuted.value = !isMuted.value;
+  if (v) v.muted = isMuted.value;
+  if (!isMuted.value && volume.value <= 0) {
+    volume.value = 0.5;
+    if (v) v.volume = 0.5;
+  }
 }
 
 function onProgressHover(ev: MouseEvent) {
@@ -631,20 +846,35 @@ function onProgressSeek(ev: MouseEvent) {
 let clickTimer = 0, wheelDelta = 0, lastWheel = -1000, wheelAt = -1000;
 function surfaceClick() {
   containerRef.value?.focus();
+  if (props.locked) {
+    bumpLockHud(true);
+    return;
+  }
+  if (episodeDrawerOpen.value) {
+    episodeDrawerOpen.value = false;
+    scheduleControlsHide(3200);
+    return;
+  }
+  wakeControls();
   clearTimeout(clickTimer);
   clickTimer = window.setTimeout(togglePlay, 240);
 }
 function surfaceDoubleClick() {
+  if (props.locked) {
+    bumpLockHud(true);
+    return;
+  }
   clearTimeout(clickTimer);
   toggleFullscreen();
 }
 
 function interactive(ev: Event) {
   return props.blocked || (ev.target instanceof Element &&
-    !!ev.target.closest('input,button,select,textarea,a,label,[contenteditable],[role=dialog]'));
+    !!ev.target.closest('input,button,select,textarea,a,label,[contenteditable],[role=dialog],.episode-drawer'));
 }
 
 function onWheel(ev: WheelEvent) {
+  if (props.locked || episodeDrawerOpen.value) return;
   const now = performance.now();
   if (interactive(ev) || now - lastWheel < 700) return;
   if (now - wheelAt > 180) wheelDelta = 0;
@@ -658,10 +888,11 @@ function onWheel(ev: WheelEvent) {
 }
 
 function toggleFullscreen() {
-  const el = containerRef.value;
-  if (!el) return;
-  if (!document.fullscreenElement) void el.requestFullscreen();
-  else void document.exitFullscreen();
+  if (props.locked) {
+    bumpLockHud(true);
+    return;
+  }
+  emit('toggleFullscreen');
 }
 
 function formatSec(sec: number): string {
@@ -680,6 +911,18 @@ watch(() => props.blocked, releaseBoost);
 function onKeyDown(ev: KeyboardEvent) {
   const v = videoRef.value;
   if (!v || interactive(ev) || ev.ctrlKey || ev.altKey || ev.metaKey || ev.isComposing) return;
+  if (ev.code === 'KeyL' && !ev.repeat) {
+    toggleLock();
+    ev.preventDefault();
+    return;
+  }
+  if (props.locked) return;
+  if (ev.code === 'Escape' && episodeDrawerOpen.value) {
+    episodeDrawerOpen.value = false;
+    scheduleControlsHide(3200);
+    ev.preventDefault();
+    return;
+  }
   if (ev.repeat && ev.code !== 'ArrowRight') return;
   switch (ev.code) {
     case 'Space': case 'KeyK': togglePlay(); break;
@@ -693,8 +936,9 @@ function onKeyDown(ev: KeyboardEvent) {
       break;
     case 'ArrowUp': case 'ArrowDown':
       volume.value = v.volume = Math.min(1, Math.max(0, v.volume + (ev.code === 'ArrowUp' ? .05 : -.05)));
+      if (volume.value > 0) isMuted.value = v.muted = false;
       break;
-    case 'KeyM': v.muted = !v.muted; break;
+    case 'KeyM': toggleMute(); break;
     case 'KeyF': toggleFullscreen(); break;
     case 'PageUp': emit('prevEpisode'); break;
     case 'PageDown': emit('nextEpisode'); break;
@@ -705,7 +949,7 @@ function onKeyDown(ev: KeyboardEvent) {
   ev.preventDefault();
 }
 function onKeyUp(ev: KeyboardEvent) {
-  if (ev.code !== 'ArrowRight') return;
+  if (props.locked || ev.code !== 'ArrowRight') return;
   if (lastKeyDownRightAt && !holdingBoost.value && !interactive(ev)) seekToSeconds(effectiveCurrentTime.value + 5);
   releaseBoost();
 }
@@ -732,6 +976,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('focusin', releaseBoost);
   document.removeEventListener('visibilitychange', visibility);
   clearTimeout(clickTimer);
+  clearTimeout(controlsHideTimer);
+  clearTimeout(lockHudTimer);
+  clearTimeout(lockHintTimer);
   clearInterval(watchdog);
   pipeline.destroy();
   const v = videoRef.value;
@@ -808,6 +1055,117 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
+  transition: opacity 0.22s ease;
+}
+.top-overlay.faded,
+.bottom-overlay.faded {
+  opacity: 0;
+  pointer-events: none;
+}
+.theatre-wrap.is-fullscreen.controls-hidden {
+  cursor: none;
+}
+.floating-lock-btn {
+  position: absolute;
+  right: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(14, 17, 25, 0.68);
+  color: #f4f6fa;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  transition: opacity 0.22s ease, background 0.15s ease, border-color 0.15s ease;
+}
+.floating-lock-btn:hover {
+  background: rgba(255, 79, 51, 0.85);
+  border-color: var(--accent);
+  opacity: 1 !important;
+}
+.floating-lock-btn.locked {
+  border-color: rgba(255, 79, 51, 0.6);
+  background: rgba(16, 19, 28, 0.82);
+}
+.floating-lock-btn.hud-dim {
+  opacity: 0.34;
+}
+.lock-btn-text {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.lock-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.mute-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-sub);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.mute-btn:hover {
+  color: var(--text-main);
+}
+.episode-drawer {
+  position: absolute;
+  left: 16px;
+  bottom: 72px;
+  width: min(440px, calc(100% - 32px));
+  max-height: 320px;
+  z-index: 10;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: rgba(16, 19, 28, 0.96);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+.ep-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ep-drawer-ranges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ep-drawer-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(46px, 1fr));
+  gap: 6px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.ep-drawer-btn {
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-main);
+  border-radius: 6px;
+  padding: 6px 0;
+  cursor: pointer;
+  font-size: 12px;
+}
+.ep-drawer-btn:hover {
+  background: var(--bg-hover);
+}
+.ep-drawer-btn.current {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
 }
 .badge-group,
 .top-actions {
@@ -881,6 +1239,7 @@ onBeforeUnmount(() => {
   bottom: 0;
   padding: 14px 16px 12px;
   background: linear-gradient(0deg, rgba(10, 12, 18, 0.92), transparent);
+  transition: opacity 0.22s ease;
 }
 .thumb-preview {
   position: absolute;

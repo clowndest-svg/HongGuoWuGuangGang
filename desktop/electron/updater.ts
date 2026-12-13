@@ -22,8 +22,8 @@ BQIDAQAB
 -----END PUBLIC KEY-----
 `;
 
-export const CURRENT_VERSION_CODE = 10006;
-export const CURRENT_VERSION_NAME = '1.0.6';
+export const CURRENT_VERSION_CODE = 10007;
+export const CURRENT_VERSION_NAME = '1.0.7';
 export const DESKTOP_MANIFEST_URLS = [
   'https://scientificexploration.art/hongguotv/desktop/manifest.json',
   'http://124.220.54.64/hongguotv/desktop/manifest.json',

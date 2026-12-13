@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bridgeApi, visibleRelated, mergeSeries, danmakuIndex, clampOffset, completedPlayback } from '../src/api/bridge.ts';
+import { bridgeApi, visibleRelated, mergeSeries, mergeHistory, resolveCoverUrl, danmakuIndex, clampOffset, completedPlayback } from '../src/api/bridge.ts';
 import { VideoEffectPipeline } from '../src/composables/useWebGlCas.ts';
 
 test('保留 4A 季序，过滤隐藏及重复预约，推荐翻页指向新增作品', () => {
@@ -58,4 +58,31 @@ test('WebGL 不可用时回到原生画面且可重复销毁', () => {
   assert.equal(fallback, 1);
   pipeline.destroy();
   pipeline.destroy();
+});
+
+test('封面地址代理重写与双端观看历史合并排序去重', () => {
+  assert.equal(
+    resolveCoverUrl('https://p3-reading-sign.fqnovelpic.com/a.heic?x=1&y=2', 'http://127.0.0.1:4567', 'covtok'),
+    'http://127.0.0.1:4567/api/cover?url=https%3A%2F%2Fp3-reading-sign.fqnovelpic.com%2Fa.heic%3Fx%3D1%26y%3D2&token=covtok',
+  );
+  assert.equal(resolveCoverUrl('https://p3-reading-sign.fqnovelpic.com/a.heic', '', ''), '');
+  assert.equal(resolveCoverUrl('data:image/png;base64,AAA', '', ''), 'data:image/png;base64,AAA');
+
+  const cloud = [
+    { series: { id: '1', title: '剧1', cover: 'https://c/1.jpg', description: '', badge: '', tags: '' }, episodeIndex: 1, episodeId: '10', positionMs: 12000, updatedAt: 100 },
+    { series: { id: '2', title: '剧2', cover: 'https://c/2.jpg', description: '', badge: '', tags: '' }, episodeIndex: 2, episodeId: '20', positionMs: 30000, updatedAt: 500 },
+  ];
+  const local = [
+    { series: { id: '1', title: '剧1', cover: '', description: '', badge: '共10集', tags: '' }, episodeIndex: 3, episodeId: '12', positionMs: 45000, updatedAt: 600 },
+    { series: { id: '3', title: '隐藏剧', cover: '', description: '', badge: '', tags: '' }, episodeIndex: 0, episodeId: '30', positionMs: 5000, updatedAt: 900 },
+  ];
+  const merged = mergeHistory(cloud, local, new Set(['3']), true);
+  assert.deepEqual(merged.map(r => r.series.id), ['1', '2']);
+  assert.equal(merged[0].episodeIndex, 3);
+  assert.equal(merged[0].series.cover, 'https://c/1.jpg');
+  assert.equal(merged[0].source, 'local');
+  assert.equal(merged[1].source, 'cloud');
+
+  const guestOnly = mergeHistory(cloud, local, new Set(['3']), false);
+  assert.deepEqual(guestOnly.map(r => r.series.id), ['1']);
 });

@@ -106,6 +106,7 @@ internal class HttpEndpoint(host: String, port: Int, private val name: String) :
     )
     private val control = pool(3, 12)
     private val workers = pool(8, 16)
+    private val covers = pool(6, 160)
     private val streams = pool(8, 8)
     private val deadlines = timer("$name-deadline")
     val port: Int get() = server.address.port
@@ -118,10 +119,15 @@ internal class HttpEndpoint(host: String, port: Int, private val name: String) :
                 path in setOf("/api/health", "/health", "/api/play/close", "/api/play/status",
                     "/api/account/login/cancel", "/api/relay/stop") || exchange.requestMethod == "DELETE" -> control
                 name == "ffmpeg-input" || path.startsWith("/api/stream/") || path.startsWith("/hls/") -> streams
+                path == "/api/cover" -> covers
                 else -> workers
             }
             val scope = RequestScope()
-            val timeout = if (target === control) 12L else 50L
+            val timeout = when {
+                target === control -> 12L
+                target === covers -> 25L
+                else -> 50L
+            }
             val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeout)
             val alarm = if (target === streams) null else deadlines.schedule({
                 scope.cancel()
@@ -192,7 +198,7 @@ internal class HttpEndpoint(host: String, port: Int, private val name: String) :
     override fun close() {
         server.stop(0)
         deadlines.shutdownNow()
-        listOf(control, workers, streams).forEach { it.shutdownNow() }
+        listOf(control, workers, covers, streams).forEach { it.shutdownNow() }
     }
 
     private companion object {

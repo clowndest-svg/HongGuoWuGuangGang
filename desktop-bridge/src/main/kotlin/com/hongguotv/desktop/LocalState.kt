@@ -149,6 +149,19 @@ internal class LocalState(directory: Path) : java.io.Closeable {
     }
 
     @Synchronized
+    fun clearHistory() {
+        check(!closed)
+        history.keySet().toList().forEach { history.remove(it) }
+        dirty = true
+        if (!scheduled) {
+            scheduled = true
+            writer.schedule(Runnable {
+                runCatching { flush() }.onFailure { System.err.println("历史记录保存失败") }
+            }, 200, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
+    }
+
+    @Synchronized
     fun setCastUrl(value: String) {
         check(!closed)
         if (value == castUrl()) return

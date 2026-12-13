@@ -9,9 +9,12 @@ import com.hongguotv.core.CloudReservation
 import com.hongguotv.core.RelatedWork
 import com.hongguotv.core.RequestScope
 import com.hongguotv.core.WebLogin
+import java.io.Closeable
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Base64
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,7 +27,10 @@ internal class AccountApi(
     directory: Path,
     http: OkHttpClient,
     private val local: LocalState,
-) {
+) : Closeable {
+    private val cloudPool = Executors.newFixedThreadPool(4) { r ->
+        Thread(r, "hg-cloud-sync").apply { isDaemon = true }
+    }
     private val accountFile = directory.resolve("account.json")
     // Core 的账号调用直接执行 OkHttp，请求期限需覆盖多次串行访问。
     private val accountHttp = http.newBuilder().addInterceptor { chain ->
@@ -201,32 +207,47 @@ internal class AccountApi(
 
     fun cloud(): JSONObject {
         val creds = credentials() ?: throw HttpFailure(401, "请先登录红果账号")
-        val favs = runCatching { client.favorites(creds) }.getOrNull()
-        verifyOwner(creds)
-        val hist = runCatching { client.history(creds) }.getOrNull()
-        verifyOwner(creds)
-        val online = runCatching { client.reservationsPage(creds, online = true, offset = 0, limit = 30) }.getOrNull()
-        val pending = runCatching { client.reservationsPage(creds, online = false, offset = 0, limit = 30) }.getOrNull()
-        val merged = ((online?.rows.orEmpty()) + (pending?.rows.orEmpty())).distinctBy { it.series.id }
-        verifyOwner(creds)
-        val hasMore = (online?.hasMore == true) || (pending?.hasMore == true)
-        return json(
-            "favorites" to JSONArray(favs.orEmpty().map { it.series.toJson() }),
-            "history" to JSONArray(hist.orEmpty().map {
-                json(
-                    "series" to it.series.toJson(),
-                    "episodeIndex" to it.episodeIndex,
-                    "episodeId" to it.episodeId,
-                    "positionMs" to it.position,
-                    "updatedAt" to it.updatedAt,
-                )
-            }),
-            "reservations" to JSONArray(merged.map(::reservationJson)),
-            "reservationsHasMore" to hasMore,
-            "onlineOffset" to online?.rows.orEmpty().size, "pendingOffset" to pending?.rows.orEmpty().size,
-            "partial" to (favs == null || hist == null || online == null || pending == null),
-            "newlyOnlineIds" to JSONArray(),
-        )
+        val deadline = RequestScope.deadlineAtMost(System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(45))
+        fun <T> task(block: () -> T) = cloudPool.submit(Callable {
+            RequestScope.withDeadline(deadline) {
+                runCatching { block() }.getOrNull()
+            }
+        })
+        val favFuture = task { client.favorites(creds) }
+        val histFuture = task { client.history(creds) }
+        val onlineFuture = task { client.reservationsPage(creds, online = true, offset = 0, limit = 30) }
+        val pendingFuture = task { client.reservationsPage(creds, online = false, offset = 0, limit = 30) }
+        try {
+            val favs = favFuture.get()
+            val hist = histFuture.get()
+            val online = onlineFuture.get()
+            val pending = pendingFuture.get()
+            verifyOwner(creds)
+            val merged = ((online?.rows.orEmpty()) + (pending?.rows.orEmpty())).distinctBy { it.series.id }
+            val hasMore = (online?.hasMore == true) || (pending?.hasMore == true)
+            return json(
+                "favorites" to JSONArray(favs.orEmpty().map { it.series.toJson() }),
+                "history" to JSONArray(hist.orEmpty().map {
+                    json(
+                        "series" to it.series.toJson(),
+                        "episodeIndex" to it.episodeIndex,
+                        "episodeId" to it.episodeId,
+                        "positionMs" to it.position,
+                        "updatedAt" to it.updatedAt,
+                    )
+                }),
+                "reservations" to JSONArray(merged.map(::reservationJson)),
+                "reservationsHasMore" to hasMore,
+                "onlineOffset" to online?.rows.orEmpty().size, "pendingOffset" to pending?.rows.orEmpty().size,
+                "partial" to (favs == null || hist == null || online == null || pending == null),
+                "newlyOnlineIds" to JSONArray(),
+            )
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw java.io.InterruptedIOException("云端同步已取消")
+        } finally {
+            listOf(favFuture, histFuture, onlineFuture, pendingFuture).forEach { if (!it.isDone) it.cancel(true) }
+        }
     }
 
     fun reservationsPage(query: Map<String, String>): JSONObject {
@@ -318,4 +339,9 @@ internal class AccountApi(
         "publishAt" to row.publishAt,
         "publishText" to row.publishText,
     )
+
+    override fun close() {
+        cancelLogin()
+        cloudPool.shutdownNow()
+    }
 }

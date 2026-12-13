@@ -15,7 +15,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **全品牌电视 TV 版**<br>（小米/红米/华为/荣耀/海信/TCL/创维/索尼/安卓盒子） | `v0.16.45` (`66`)<br>`com.hongguotv.xiaomi` | `3,698,740 B`<br>（约 3.53 MB） | `438a074cb88489593afa9b08357a0bc288fc700827fb6308d9f6fb1a34b52f80` | [下载 HongGuoTV-TV.apk](https://scientificexploration.art/hongguotv/HongGuoTV-TV.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/HongGuoTV-TV.apk`） |
 | **安卓手机 / 平板端**<br>（Android 6.0+ 手机、折叠屏与平板） | `v1.0.7` (`8`)<br>`com.hongguotv.mobile` | `3,183,904 B`<br>（约 3.04 MB） | `7800b273d8316086dafa8217543c933f8cd16d06dbc4f4c079c95d3581620519` | [下载 HongGuo-Mobile.apk](https://scientificexploration.art/hongguotv/mobile/HongGuo-Mobile.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/mobile/HongGuo-Mobile.apk`） |
-| **Windows 电脑桌面端**<br>（Win10 / Win11 64 位，免配环境） | `v1.0.6` (`10006`)<br>`com.hongguotv.desktop` | `174,720,840 B`<br>（约 166.63 MB） | `291a47c9581427ccdb9de385639e95fb32f00eb44f682658a20b4392ed6efcc1` | [下载 HongGuo-Desktop-Setup.exe](https://scientificexploration.art/hongguotv/desktop/HongGuo-Desktop-Setup.exe)<br>（IP 备用：`http://124.220.54.64/hongguotv/desktop/HongGuo-Desktop-Setup.exe`） |
+| **Windows 电脑桌面端**<br>（Win10 / Win11 64 位，免配环境） | `v1.0.7` (`10007`)<br>`com.hongguotv.desktop` | `174,770,592 B`<br>（约 166.67 MB） | `09506d8312c21641238272af8a3ee1a6e4d3cf80be5144083737060f873b77c8` | [下载 HongGuo-Desktop-Setup.exe](https://scientificexploration.art/hongguotv/desktop/HongGuo-Desktop-Setup.exe)<br>（IP 备用：`http://124.220.54.64/hongguotv/desktop/HongGuo-Desktop-Setup.exe`） |
 
 ### 安装指引
 - **电视 TV 版**：在电视/盒子系统设置中开启「允许安装未知来源的应用」，使用 U 盘拷贝 `HongGuoTV-TV.apk` 或通过小米电视助手/电视浏览器安装即可；覆盖旧版自动保留账号与追剧记录，后续联网进首页可直接在弹出提示中一键在线升级。
@@ -42,9 +42,10 @@
 - **播放自愈与投屏**：规范流标识去重 + 4 次有界故障自愈与原子化兼容回退（根治解码异常循环与后台流量消耗），默认禁用未验证 VVC 流，支持一键投屏至局域网电视。
 
 ### 4. Windows 电脑端 [`:desktop-bridge`](desktop-bridge/) + [`desktop/`](desktop/)
-- **Vue 3 + Electron 暗色桌面影院**：全局搜索联想、随心看/剧场/排行榜/追剧预约管理、置顶画中画小窗、系统托盘驻留、全套键盘/滚轮快捷键与长片 2 小时弹幕窗。
-- **1080P HEVC 直出 + FFmpeg 8 VVC 实时转码**：本地仅监听 `127.0.0.1` 的鉴权桥接服务提供直出与 FFmpeg 8 实时转码（`aresample` / `avoid_negative_ts` 音画对齐、任意进度拖动 Seek、子进程树与句柄无条件回收、退出硬超时兜底）、跨域 WebGL2 CAS 锐化防黑屏回退与 Web Audio 人声清晰增益。
-- **TV 伴机服务 & HTTPS 主备更新**：内置一键局域网 TV 伴机转码服务，更新器优先使用 HTTPS 主路线并在传输异常时自动切换 IP 备用路线（严格校验 RSA-2048 签名、防回滚版本号与 SHA-256）。
+- **Vue 3 + Electron 暗色桌面影院**：全局搜索联想、随心看/剧场/排行榜/独立「收藏 / 历史 / 预约 / 书签」侧栏导航、云端+本机观看历史合并续播、置顶画中画小窗、系统托盘驻留、全套键盘/滚轮快捷键与长片 2 小时弹幕窗。
+- **HEIC 封面代理 & 播放体验升级**：内置 `/api/cover` 域名白名单代理与 FFmpeg HEIC->JPEG 双层高速缓存彻底解决剧库/收藏封面破图；持久全屏舞台根治自动换集退出全屏，支持控制栏自动隐藏、红果同款右侧/底栏锁屏防误触及全屏可用选集抽屉（支持千集 50 集分组）。
+- **1080P HEVC 直出 + VVC 智能避让 + 全链路加速**：核心并行榜单分页与分集目录、TTL 热缓存与启动预热、4 路并行云端同步、下一集流后台预取；同画质优先标准 HEVC/H.264 并在解码异常时自动切换兼容片源（支持按剧自动避让 VVC）。
+- **TV 伴机服务 & HTTPS 主备更新**：内置一键局域网 TV 伴机转码服务，设置页支持账号退出登录，更新器优先使用 HTTPS 主路线并在传输异常时自动切换 IP 备用路线（严格校验 RSA-2048 签名、防回滚版本号与 SHA-256）。
 
 ---
 

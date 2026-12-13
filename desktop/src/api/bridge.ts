@@ -113,6 +113,64 @@ export interface CloudReservationItem {
   publishText: string;
 }
 
+export interface HistoryRecord {
+  series: SeriesItem;
+  episodeIndex: number;
+  episodeId: string;
+  positionMs: number;
+  updatedAt: number;
+  source?: 'cloud' | 'local';
+}
+
+export function resolveCoverUrl(rawUrl: string, baseUrl: string, coverToken: string): string {
+  const clean = (rawUrl || '').trim();
+  if (!clean) return '';
+  if (clean.startsWith('data:') || clean.startsWith('blob:') || /^http:\/\/127\.0\.0\.1:\d+\/api\/cover\b/i.test(clean)) {
+    return clean;
+  }
+  if (!/^https?:\/\//i.test(clean)) return '';
+  if (!baseUrl || !coverToken) return '';
+  return `${baseUrl}/api/cover?url=${encodeURIComponent(clean)}&token=${encodeURIComponent(coverToken)}`;
+}
+
+export function mergeHistory(
+  cloud: HistoryRecord[],
+  local: HistoryRecord[],
+  hidden: Set<string>,
+  signedIn: boolean,
+): HistoryRecord[] {
+  const merged = new Map<string, HistoryRecord>();
+  const feed: HistoryRecord[] = [
+    ...(signedIn ? cloud.map(item => ({ ...item, source: 'cloud' as const })) : []),
+    ...local.map(item => ({ ...item, source: 'local' as const })),
+  ];
+  for (const row of feed) {
+    const id = row?.series?.id;
+    if (!id || hidden.has(id)) continue;
+    const prev = merged.get(id);
+    if (!prev) {
+      merged.set(id, { ...row, series: { ...row.series } });
+      continue;
+    }
+    const useNew = (row.updatedAt ?? 0) >= (prev.updatedAt ?? 0);
+    const primary = useNew ? row : prev;
+    const fallback = useNew ? prev : row;
+    merged.set(id, {
+      ...primary,
+      source: primary.source ?? fallback.source,
+      series: {
+        ...primary.series,
+        title: primary.series.title || fallback.series.title,
+        cover: primary.series.cover || fallback.series.cover,
+        badge: primary.series.badge || fallback.series.badge,
+        tags: primary.series.tags || fallback.series.tags,
+        description: primary.series.description || fallback.series.description,
+      },
+    });
+  }
+  return Array.from(merged.values()).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+}
+
 // 沿用 4A 的同系列优先与季序，从同一可见集合提取预约。
 export function visibleRelated(rows: RelatedWorkItem[], upcoming: RelatedWorkItem | null, hidden: Set<string>) {
   const seen = new Set(hidden);
@@ -196,6 +254,7 @@ class BridgeClient {
       relayRunning: boolean;
       relayPort: number;
       relayUrl: string;
+      coverToken: string;
     }>('/api/health');
   }
 
@@ -278,6 +337,8 @@ class BridgeClient {
     forceTranscode?: boolean;
     allowDirect?: boolean;
     allowDirectHevc?: boolean;
+    avoidVvc?: boolean;
+    nextEpisodeIds?: string[];
   }) {
     return this.request<OpenedPlaySession>('/api/play/open', {
       method: 'POST',
@@ -422,6 +483,20 @@ class BridgeClient {
     return this.request('/api/extras/unhide', {
       method: 'POST',
       body: JSON.stringify({ seriesId }),
+    });
+  }
+
+  removeLocalHistory(seriesId: string) {
+    return this.request('/api/extras/history/remove', {
+      method: 'POST',
+      body: JSON.stringify({ seriesId }),
+    });
+  }
+
+  clearLocalHistory() {
+    return this.request('/api/extras/history/clear', {
+      method: 'POST',
+      body: '{}',
     });
   }
 

@@ -505,11 +505,31 @@ constructor(
         if (meta.totalPages > 5) throw IOException("榜单页数已变化，请稍后重试")
         val rows = first.items.toMutableList()
         val positions = meta.positions.toMutableMap()
-        for (page in 2..meta.totalPages) {
-            val next = rankPage(board, page, fresh)
-            if (next.ranking?.totalPages != meta.totalPages) throw IOException("榜单正在更新，请刷新重试")
-            rows += next.items
-            positions.putAll(next.ranking.positions)
+        if (meta.totalPages > 1) {
+            val futures = (2..meta.totalPages).map { page ->
+                page to ioPool.submit(Callable(RequestScope.fork { rankPage(board, page, fresh) }))
+            }
+            try {
+                for ((_, future) in futures) {
+                    RequestScope.ensureActive()
+                    val next = try {
+                        future.get()
+                    } catch (e: ExecutionException) {
+                        val cause = e.cause
+                        if (cause is IOException) throw cause
+                        if (cause is RuntimeException) throw cause
+                        throw IOException("榜单分页请求失败", cause ?: e)
+                    } catch (e: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw InterruptedIOException("请求已取消")
+                    }
+                    if (next.ranking?.totalPages != meta.totalPages) throw IOException("榜单正在更新，请刷新重试")
+                    rows += next.items
+                    positions.putAll(next.ranking.positions)
+                }
+            } finally {
+                futures.forEach { (_, future) -> if (!future.isDone) future.cancel(true) }
+            }
         }
         return RankSnapshot(board, rows.distinctBy { it.id }, meta.copy(positions = positions))
     }
@@ -923,24 +943,51 @@ constructor(
     }
 
     @JvmOverloads
-    fun detail(id: String, fresh: Boolean = false): Detail =
+    fun detail(id: String, fresh: Boolean = false, parallelDirectory: Boolean = false): Detail =
         if (fresh) {
             warmDetails.take(id)
-            fetchDetail(id)
-        } else warmDetails.take(id) ?: fetchDetail(id)
+            fetchDetail(id, parallelDirectory)
+        } else warmDetails.take(id) ?: fetchDetail(id, parallelDirectory)
 
-    private fun fetchDetail(id: String): Detail {
+    private fun fetchDetail(id: String, parallelDirectory: Boolean = false): Detail {
         require(id.matches(Regex("[0-9]{1,30}")))
-        val o =
-            router("$site/detail?series_id=$id")
-                .optJSONObject("detail_page")
-                ?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
-        // Since 2026-11-27 the website can expose only three obfuscated preview IDs.
-        // Keep its metadata, but obtain the complete ordered directory from the App API.
-        val episodes = EpisodeDirectory.fromWeb(o)
-            ?: directoryEpisodes(id, EpisodeDirectory.expectedCount(o))
-        RequestScope.ensureActive()
-        return Detail(card(o).copy(id = id), episodes)
+        val dirFuture = if (parallelDirectory) {
+            ioPool.submit(Callable(RequestScope.fork { directoryEpisodes(id, expectedCount = 0) }))
+        } else null
+        try {
+            val o =
+                router("$site/detail?series_id=$id")
+                    .optJSONObject("detail_page")
+                    ?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
+            val expectedCount = EpisodeDirectory.expectedCount(o)
+            // Since 2026-11-27 the website can expose only three obfuscated preview IDs.
+            // Keep its metadata, but obtain the complete ordered directory from the App API.
+            val webEpisodes = EpisodeDirectory.fromWeb(o)
+            val episodes = if (webEpisodes != null) {
+                dirFuture?.cancel(true)
+                webEpisodes
+            } else if (dirFuture != null) {
+                val list = try {
+                    dirFuture.get()
+                } catch (e: ExecutionException) {
+                    val cause = e.cause
+                    if (cause is IOException) throw cause
+                    if (cause is RuntimeException) throw cause
+                    throw IOException("完整分集暂不可用，请稍后重试", cause ?: e)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw InterruptedIOException("请求已取消")
+                }
+                if (list.size < expectedCount) throw IOException("完整分集数据缺失或异常")
+                list
+            } else {
+                directoryEpisodes(id, expectedCount)
+            }
+            RequestScope.ensureActive()
+            return Detail(card(o).copy(id = id), episodes)
+        } finally {
+            if (dirFuture != null && !dirFuture.isDone) dirFuture.cancel(true)
+        }
     }
 
     private fun directoryEpisodes(id: String, expectedCount: Int): List<String> =
@@ -1943,8 +1990,11 @@ constructor(
         }
     }
     companion object {
-        private val searchPool = Executors.newFixedThreadPool(2) { r ->
+        private val searchPool = Executors.newFixedThreadPool(4) { r ->
             Thread(r, "hg-core-search").apply { isDaemon = true }
+        }
+        private val ioPool = Executors.newFixedThreadPool(4) { r ->
+            Thread(r, "hg-core-io").apply { isDaemon = true }
         }
         @Volatile var deviceStore: PlayerDeviceStore? = null
         fun extractRouter(html: String): JSONObject {

@@ -10,6 +10,9 @@ import java.io.Closeable
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
@@ -57,6 +60,11 @@ internal class DesktopBridgeApp(private val config: BridgeConfig) : Closeable {
 
     private val http = OkHttpClient.Builder()
         .dns(com.hongguotv.core.ResilientDns.shared)
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 16
+        })
+        .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .callTimeout(45, TimeUnit.SECONDS)
@@ -68,6 +76,7 @@ internal class DesktopBridgeApp(private val config: BridgeConfig) : Closeable {
     private val localState = LocalState(config.dataDir)
     private val endpoint = HttpEndpoint("127.0.0.1", config.port, "desktop-bridge")
     private val ffmpeg = Ffmpeg(config.ffmpegPath)
+    private val coverProxy = CoverProxy(config.dataDir, http, ffmpeg::heicToJpeg)
     private val mediaInputs = MediaInputs()
     private val relayMediaHttp = TvRelayServer.mediaHttp(http)
     private val hlsDir = config.dataDir.resolve("relay-hls")
@@ -104,6 +113,11 @@ internal class DesktopBridgeApp(private val config: BridgeConfig) : Closeable {
                 }
             }
             endpoint.start(::dispatch)
+            thread(isDaemon = true, name = "hg-bridge-prewarm") {
+                if (closed.get()) return@thread
+                runCatching { repository.warmPlaybackSession() }
+                if (!closed.get()) runCatching { catalogApi.prewarm() }
+            }
         } catch (failure: Exception) {
             close()
             throw failure
@@ -114,6 +128,10 @@ internal class DesktopBridgeApp(private val config: BridgeConfig) : Closeable {
         val path = exchange.requestURI.path
         if (path.startsWith("/api/stream/")) {
             playbackApi.serve(exchange)
+            return
+        }
+        if (path == "/api/cover") {
+            coverProxy.serve(exchange)
             return
         }
         if (!matchesToken(config.token, exchange.requestHeaders.getFirst("X-Bridge-Token"))) {
@@ -135,6 +153,7 @@ internal class DesktopBridgeApp(private val config: BridgeConfig) : Closeable {
                         "relayRunning" to rs.optBoolean("relayRunning"),
                         "relayPort" to rs.optInt("relayPort"),
                         "relayUrl" to rs.optString("relayUrl"),
+                        "coverToken" to coverProxy.token,
                     ),
                 )
             }
@@ -287,6 +306,16 @@ internal class DesktopBridgeApp(private val config: BridgeConfig) : Closeable {
                 localState.set("hidden", exchange.jsonBody().id("seriesId"), null)
                 exchange.reply(json("ok" to true))
             }
+            "/api/extras/history/remove" -> {
+                exchange.method("POST")
+                localState.set("localHistory", exchange.jsonBody().id("seriesId"), null)
+                exchange.reply(json("ok" to true))
+            }
+            "/api/extras/history/clear" -> {
+                exchange.method("POST")
+                localState.clearHistory()
+                exchange.reply(json("ok" to true))
+            }
             "/api/extras/tv-url" -> {
                 exchange.method("POST")
                 localState.setCastUrl(exchange.jsonBody().optString("url").trim())
@@ -327,7 +356,7 @@ internal class DesktopBridgeApp(private val config: BridgeConfig) : Closeable {
         val snap = localState.snapshot()
         return json(
             "localFavorites" to JSONArray(localState.values("localFavorites")),
-            "localHistory" to JSONArray(localState.values("localHistory")),
+            "localHistory" to JSONArray(localState.values("localHistory").sortedByDescending { it.optLong("updatedAt") }),
             "bookmarks" to JSONArray(localState.values("bookmarks").sortedByDescending { it.optLong("createdAt") }),
             "hidden" to JSONArray(localState.values("hidden")),
             "overrides" to (snap.optJSONObject("overrides") ?: JSONObject()),
@@ -338,7 +367,7 @@ internal class DesktopBridgeApp(private val config: BridgeConfig) : Closeable {
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         runCatching { endpoint.close() }
-        runCatching { accountApi.cancelLogin() }
+        runCatching { accountApi.close() }
         runCatching { http.dispatcher.cancelAll() }
         runCatching { tvCastApi.close() }
         runCatching { ffmpeg.close() }

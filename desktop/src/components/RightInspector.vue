@@ -16,7 +16,17 @@
       <!-- 详情 -->
       <div v-if="activeTab === 'detail'" class="section">
         <div class="cover-row">
-          <img v-if="series.cover" :src="series.cover" class="cover" alt="" />
+          <img
+            v-if="effectiveCover"
+            :src="effectiveCover"
+            class="cover"
+            alt=""
+            referrerpolicy="no-referrer"
+            @error="coverFailed = true"
+          />
+          <div v-else class="cover cover-placeholder">
+            <span>{{ series.title }}</span>
+          </div>
           <div class="meta">
             <h3>{{ series.title }}</h3>
             <p class="sub">{{ series.badge || `共 ${episodes.length} 集` }}</p>
@@ -52,15 +62,26 @@
             </label>
           </div>
         </div>
+        <div v-if="episodeRanges.length > 1" class="ep-ranges">
+          <button
+            v-for="(r, rIdx) in episodeRanges"
+            :key="r.start"
+            class="chip"
+            :class="{ active: rIdx === epPage }"
+            @click="epPage = rIdx"
+          >
+            {{ r.label }}
+          </button>
+        </div>
         <div class="ep-grid">
           <button
-            v-for="(episodeId, idx) in episodes"
-            :key="episodeId"
+            v-for="row in visibleEpisodes"
+            :key="row.id"
             class="ep-btn"
-            :class="{ current: idx === episodeIndex }"
-            @click="emit('selectEpisode', idx)"
+            :class="{ current: row.idx === episodeIndex }"
+            @click="emit('selectEpisode', row.idx)"
           >
-            {{ idx + 1 }}
+            {{ row.idx + 1 }}
           </button>
         </div>
       </div>
@@ -148,7 +169,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type {
   CommentItem,
   RelatedWorkItem,
@@ -163,6 +184,7 @@ const props = defineProps<{
   busy: Set<string>;
   relatedError: string;
   series: SeriesItem;
+  coverSrc?: string;
   episodes: string[];
   episodeIndex: number;
   isFavorite: boolean;
@@ -202,6 +224,41 @@ const tabs = [
 ] as const;
 
 const activeTab = ref<(typeof tabs)[number]['id']>('detail');
+const coverFailed = ref(false);
+const effectiveCover = computed(() => {
+  if (coverFailed.value) return '';
+  return props.coverSrc || '';
+});
+watch(() => [props.series.id, props.coverSrc], () => {
+  coverFailed.value = false;
+});
+
+const EP_PAGE_SIZE = 50;
+const epPage = ref(0);
+const episodeRanges = computed(() => {
+  const total = props.episodes.length;
+  const ranges: Array<{ start: number; end: number; label: string }> = [];
+  for (let start = 0; start < total; start += EP_PAGE_SIZE) {
+    const end = Math.min(total, start + EP_PAGE_SIZE);
+    ranges.push({ start, end, label: `${start + 1}-${end}` });
+  }
+  return ranges;
+});
+watch(
+  () => [props.series.id, props.episodeIndex, props.episodes.length],
+  () => {
+    epPage.value = Math.max(0, Math.floor(props.episodeIndex / EP_PAGE_SIZE));
+  },
+  { immediate: true },
+);
+const visibleEpisodes = computed(() => {
+  const range = episodeRanges.value[epPage.value] ?? { start: 0, end: props.episodes.length };
+  return props.episodes.slice(range.start, range.end).map((id, i) => ({
+    id,
+    idx: range.start + i,
+  }));
+});
+
 const casOptions: Array<{ id: CasLevel; label: string }> = [
   { id: 'off', label: '关闭' },
   { id: 'light', label: '轻度' },
@@ -264,6 +321,27 @@ function onOutroChange(ev: Event) {
   height: 104px;
   object-fit: cover;
   border-radius: 6px;
+  display: block;
+  flex-shrink: 0;
+  background: var(--bg-surface);
+}
+.cover-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-sub);
+  background: linear-gradient(155deg, #252c3f, #151923);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.ep-ranges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
 }
 .meta h3 {
   font-size: 15px;

@@ -278,6 +278,52 @@ class DesktopBridgeTest {
             assertEquals("Content-Range, Content-Length, Accept-Ranges", ok.header("Access-Control-Expose-Headers"))
             val healthJson = JSONObject(ok.body!!.string())
             assertTrue(healthJson.getBoolean("ok"))
+            val coverToken = healthJson.getString("coverToken")
+            assertTrue(coverToken.isNotBlank())
+
+            // 无 coverToken 访问 /api/cover 应被拒绝 401；非法外域应被拒绝 403
+            http.newCall(
+                Request.Builder().url("http://127.0.0.1:${app.port}/api/cover?url=https://p3-reading-sign.fqnovelpic.com/test.jpg").build(),
+            ).execute().use { assertEquals(401, it.code) }
+            http.newCall(
+                Request.Builder().url("http://127.0.0.1:${app.port}/api/cover?url=http://169.254.169.254/latest&token=$coverToken").build(),
+            ).execute().use { assertEquals(403, it.code) }
+
+            // 2b. 本地历史写入排序、单条移除与清空
+            fun postJson(path: String, body: JSONObject): JSONObject {
+                http.newCall(
+                    Request.Builder()
+                        .url("http://127.0.0.1:${app.port}$path")
+                        .header("X-Bridge-Token", "secret-token-123456")
+                        .post(body.toString().toRequestBody(jsonType))
+                        .build(),
+                ).execute().use {
+                    assertEquals(200, it.code)
+                    return JSONObject(it.body!!.string())
+                }
+            }
+            postJson("/api/account/progress", json(
+                "series" to Series("101", "第一部").toJson(),
+                "episodeId" to "1001", "episodeIndex" to 0, "positionMs" to 5000, "durationMs" to 60000, "episodeCount" to 10,
+            ))
+            Thread.sleep(10)
+            postJson("/api/account/progress", json(
+                "series" to Series("102", "第二部").toJson(),
+                "episodeId" to "1002", "episodeIndex" to 2, "positionMs" to 12000, "durationMs" to 60000, "episodeCount" to 10,
+            ))
+            fun getExtras(): JSONObject = http.newCall(
+                Request.Builder().url("http://127.0.0.1:${app.port}/api/extras/state")
+                    .header("X-Bridge-Token", "secret-token-123456").build(),
+            ).execute().use { JSONObject(it.body!!.string()) }
+            val histBefore = getExtras().getJSONArray("localHistory")
+            assertEquals(2, histBefore.length())
+            assertEquals("102", histBefore.getJSONObject(0).getJSONObject("series").getString("id"))
+            postJson("/api/extras/history/remove", json("seriesId" to "101"))
+            val histMid = getExtras().getJSONArray("localHistory")
+            assertEquals(1, histMid.length())
+            assertEquals("102", histMid.getJSONObject(0).getJSONObject("series").getString("id"))
+            postJson("/api/extras/history/clear", JSONObject())
+            assertEquals(0, getExtras().getJSONArray("localHistory").length())
 
             val evilOrigin = http.newCall(
                 Request.Builder()
@@ -588,6 +634,142 @@ class DesktopBridgeTest {
             }
         } finally {
             directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun coverProxyConvertsHeicCachesByPathAndRejectsUntrustedHosts() {
+        val dir = Files.createTempDirectory("cover-proxy-test-")
+        try {
+            val upstreamHits = java.util.concurrent.atomic.AtomicInteger()
+            val convertHits = java.util.concurrent.atomic.AtomicInteger()
+            val fakeJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0, 16)
+            val fakeHeic = byteArrayOf(0, 0, 0, 24) + "ftypheic".toByteArray() + ByteArray(16)
+            val upstreamClient = OkHttpClient.Builder().addInterceptor { chain ->
+                val url = chain.request().url
+                val hit = upstreamHits.incrementAndGet()
+                val body = if (url.encodedPath.endsWith(".heic")) fakeHeic else fakeJpeg
+                val ct = if (url.encodedPath.endsWith(".heic")) "image/heic" else "image/jpeg"
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .header("Content-Type", ct)
+                    .header("X-Hit", hit.toString())
+                    .body(body.toResponseBody()).build()
+            }.build()
+            val proxy = CoverProxy(dir, upstreamClient, convertHeic = { input ->
+                assertArrayEquals(fakeHeic, input)
+                convertHits.incrementAndGet()
+                fakeJpeg
+            })
+            assertThrows(HttpFailure::class.java) { proxy.validateUrl("https://evil.example.com/a.jpg") }
+            assertThrows(HttpFailure::class.java) { proxy.validateUrl("http://127.0.0.1/a.jpg") }
+            assertThrows(HttpFailure::class.java) { proxy.validateUrl("http://p3-reading-sign.fqnovelpic.com:8080/a.jpg") }
+            assertTrue(CoverProxy.isAllowedHost("p3-reading-sign.fqnovelpic.com"))
+
+            val server = HttpEndpoint("127.0.0.1", 0, "cover-test")
+            server.start { exchange -> proxy.serve(exchange) }
+            val caller = OkHttpClient()
+            try {
+                // 不同签名参数指向同一 HEIC 路径：首次下载+转码，第二次直接命中 host+path 缓存
+                val u1 = "https://p3-reading-sign.fqnovelpic.com/novel-pic/abc.heic?x-signature=sig1"
+                val u2 = "https://p3-reading-sign.fqnovelpic.com/novel-pic/abc.heic?x-signature=sig2"
+                fun fetchCover(targetUrl: String, tok: String = proxy.token): Pair<Int, Pair<String?, ByteArray>> {
+                    val encoded = java.net.URLEncoder.encode(targetUrl, Charsets.UTF_8)
+                    val req = Request.Builder()
+                        .url("http://127.0.0.1:${server.port}/api/cover?url=$encoded&token=$tok").build()
+                    caller.newCall(req).execute().use {
+                        return it.code to (it.header("Content-Type") to (it.body?.bytes() ?: ByteArray(0)))
+                    }
+                }
+                assertEquals(401, fetchCover(u1, "wrong-token").first)
+                val r1 = fetchCover(u1)
+                assertEquals(200, r1.first)
+                assertEquals("image/jpeg", r1.second.first)
+                assertArrayEquals(fakeJpeg, r1.second.second)
+                val r2 = fetchCover(u2)
+                assertEquals(200, r2.first)
+                assertEquals("image/jpeg", r2.second.first)
+                assertArrayEquals(fakeJpeg, r2.second.second)
+                assertEquals(1, upstreamHits.get())
+                assertEquals(1, convertHits.get())
+
+                // JPEG 原图直出透传
+                val j1 = fetchCover("https://p6-novel.byteimg.com/cover/demo.jpg?x-expires=999")
+                assertEquals(200, j1.first)
+                assertEquals("image/jpeg", j1.second.first)
+                assertEquals(2, upstreamHits.get())
+                assertEquals(1, convertHits.get())
+            } finally {
+                server.close()
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun catalogCacheDeduplicatesRepeatedQueriesAndPlaybackPrefersNonVvcAndAvoidsVvcWhenRequested() {
+        val mp4 = trackedMovie("hvc1", "vvc1")
+        val modelHits = java.util.concurrent.atomic.AtomicInteger()
+        val detailHits = java.util.concurrent.atomic.AtomicInteger()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+            when {
+                request.url.host == "cdn.example.org" -> {
+                    response.code(206).header("Content-Range", "bytes 0-${mp4.lastIndex}/${mp4.size}")
+                        .body(mp4.toResponseBody())
+                }
+                request.url.encodedPath == "/detail" -> {
+                    detailHits.incrementAndGet()
+                    val detailJson = JSONObject()
+                        .put("series_id", "999001").put("series_name", "缓存测试剧")
+                        .put("series_cover", "https://p3-reading-sign.fqnovelpic.com/a.jpg")
+                        .put("series_intro", "简介").put("episode_cnt", 2)
+                        .put("vid_list", org.json.JSONArray(listOf("111", "222")))
+                    val html = "<script>_ROUTER_DATA=" + JSONObject().put("loaderData",
+                        JSONObject().put("detail_page", JSONObject().put("seriesDetail", detailJson))) + ";</script>"
+                    response.body(html.toResponseBody())
+                }
+                else -> {
+                    modelHits.incrementAndGet()
+                    // 同 1080P 下返回高码率 vvc1 与次码率 bytevc1，验证默认优先非 VVC；avoidVvc=true 亦排除 VVC
+                    val model = """{"video_list":[
+                        {"codec_type":"vvc1","vwidth":1080,"vheight":1920,"bitrate":2500000,"main_url":"https://cdn.example.org/vvc1080.mp4"},
+                        {"codec_type":"bytevc1","vwidth":1080,"vheight":1920,"bitrate":1500000,"main_url":"https://cdn.example.org/hevc1080.mp4"}
+                    ]}"""
+                    val data = if (request.method == "POST") """{"video_model":$model}""" else """{"123":{"video_model":$model}}"""
+                    response.body("""{"code":0,"data":$data}""".toResponseBody())
+                }
+            }
+            response.build()
+        }.build()
+
+        val dir = Files.createTempDirectory("catalog-play-test-")
+        try {
+            val device = PlaybackDeviceSession { DeviceRegister.Registered("100", "200") }
+            val repo = ContentRepository(http, playbackSession = device)
+            LocalState(dir).use { local ->
+                val account = AccountApi(dir, http, local)
+                val catalog = CatalogApi(repo, local, account, device)
+                catalog.detail(mapOf("seriesId" to "999001", "includeRelated" to "0"))
+                catalog.detail(mapOf("seriesId" to "999001", "includeRelated" to "0"))
+                assertEquals(1, detailHits.get())
+                catalog.detail(mapOf("seriesId" to "999001", "includeRelated" to "0", "fresh" to "1"))
+                assertEquals(2, detailHits.get())
+                account.close()
+            }
+            MediaInputs().use { inputs ->
+                ffmpeg().use { encoder ->
+                    PlaybackApi(repo, inputs, encoder).use { api ->
+                        val res = api.open(JSONObject().put("episodeId", "123").put("allowDirectHevc", true), 7788)
+                        assertEquals("bytevc1", res.getString("codec"))
+                        val avoided = api.open(JSONObject().put("episodeId", "123").put("avoidVvc", true), 7788)
+                        assertEquals("bytevc1", avoided.getString("codec"))
+                    }
+                }
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
         }
     }
 }
