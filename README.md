@@ -14,7 +14,7 @@
 | 平台 | 最新版本 (`versionCode`) | 安装包体积 | SHA-256 校验值 | HTTPS 下载直链 |
 | :--- | :--- | :--- | :--- | :--- |
 | **全品牌电视 TV 版**<br>（小米/红米/华为/荣耀/海信/TCL/创维/索尼/安卓盒子） | `v0.16.45` (`66`)<br>`com.hongguotv.xiaomi` | `3,698,740 B`<br>（约 3.53 MB） | `438a074cb88489593afa9b08357a0bc288fc700827fb6308d9f6fb1a34b52f80` | [下载 HongGuoTV-TV.apk](https://scientificexploration.art/hongguotv/HongGuoTV-TV.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/HongGuoTV-TV.apk`） |
-| **安卓手机 / 平板端**<br>（Android 6.0+ 手机、折叠屏与平板） | `v1.0.7` (`8`)<br>`com.hongguotv.mobile` | `3,183,904 B`<br>（约 3.04 MB） | `7800b273d8316086dafa8217543c933f8cd16d06dbc4f4c079c95d3581620519` | [下载 HongGuo-Mobile.apk](https://scientificexploration.art/hongguotv/mobile/HongGuo-Mobile.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/mobile/HongGuo-Mobile.apk`） |
+| **安卓手机 / 平板端**<br>（Android 6.0+ 手机、折叠屏与平板） | `v1.0.8` (`9`)<br>`com.hongguotv.mobile` | `3,187,093 B`<br>（约 3.04 MB） | `15fc863d272b9e82e659afc1c33503574988ea8d623ac1654cea3c15a895612e` | [下载 HongGuo-Mobile.apk](https://scientificexploration.art/hongguotv/mobile/HongGuo-Mobile.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/mobile/HongGuo-Mobile.apk`） |
 | **Windows 电脑桌面端**<br>（Win10 / Win11 64 位，免配环境） | `v1.0.7` (`10007`)<br>`com.hongguotv.desktop` | `174,770,592 B`<br>（约 166.67 MB） | `09506d8312c21641238272af8a3ee1a6e4d3cf80be5144083737060f873b77c8` | [下载 HongGuo-Desktop-Setup.exe](https://scientificexploration.art/hongguotv/desktop/HongGuo-Desktop-Setup.exe)<br>（IP 备用：`http://124.220.54.64/hongguotv/desktop/HongGuo-Desktop-Setup.exe`） |
 
 ### 安装指引
@@ -37,7 +37,7 @@
 - **画质增强与伴机联动**：1080P 高码率协商、GLSL CAS 自适应锐化、人声清晰增益、手机局域网遥控及电脑伴机 VVC 转码接管、首页新版自动弹窗更新。
 
 ### 3. 安卓手机 / 平板端 [`:mobile`](mobile/)
-- **抖音级竖屏交互体验**：随心看与正片播放器采用 `ViewPager2` + `TextureView` 丝滑上下滑屏切集/切剧，支持双击红心追剧、手势拖动定位与雪碧图预览、长按 `2.0×` 倍速及防误触锁屏。
+- **抖音级竖屏交互 & 视频铺设自由**：随心看与正片播放器采用 `ViewPager2` + `MobileFrameModePlayerView` 丝滑上下滑屏切集/切剧，支持 6 种视频铺设类型（完整画面 / 等比铺满 / 拉伸铺满 / 9:16 / 16:9 / 4:3）按剧记忆或设为全局默认，配合横屏沉浸隐藏状态栏、黑底净化、双击追剧、雪碧图拖动、长按 `2.0×` 倍速及防误触锁屏。
 - **剧场智能排序与极速响应**：搜索结果按系列聚合 + 爆火热度优先 + 第 1 季至第 N 季严格升序排列；无 Cookie 独立并发 Feed 通道、`ViewHolder` 复用、异步片库读取及顶部安全区域（Insets）防遮挡。
 - **播放自愈与投屏**：规范流标识去重 + 4 次有界故障自愈与原子化兼容回退（根治解码异常循环与后台流量消耗），默认禁用未验证 VVC 流，支持一键投屏至局域网电视。
 

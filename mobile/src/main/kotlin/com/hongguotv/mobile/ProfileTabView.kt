@@ -16,6 +16,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.hongguotv.core.VideoFrameMode
 import java.util.concurrent.Executors
 
 /**
@@ -206,6 +207,21 @@ internal class ProfileTabView(
                 .setTitle("选择默认最高清晰度")
                 .setItems(labels) { _, idx ->
                     runtime.prefs.preferredQuality = opts[idx]
+                    render()
+                }
+                .show()
+        }
+        addSettingRow(
+            playBox,
+            "默认视频铺设类型",
+            "${runtime.prefs.defaultFrameMode.label}（${runtime.prefs.defaultFrameMode.shortLabel}）",
+        ) {
+            val modes = VideoFrameMode.entries
+            val labels = modes.map { "${it.label} — ${it.description}" }.toTypedArray()
+            dialog = AlertDialog.Builder(activity)
+                .setTitle("选择默认视频铺设类型")
+                .setItems(labels) { _, idx ->
+                    runtime.prefs.defaultFrameMode = modes[idx]
                     render()
                 }
                 .show()

@@ -1597,4 +1597,41 @@ class MobileAppTest {
             prefetcher.cancelAndClear()
         }
     }
+
+    @Test
+    fun frameModePlayerViewSwitchesResizeAndLockedRatiosAndPrefsPersist() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val prefs = MobilePrefsStore(context)
+        assertEquals(com.hongguotv.core.VideoFrameMode.FIT, prefs.defaultFrameMode)
+        prefs.defaultFrameMode = com.hongguotv.core.VideoFrameMode.ZOOM
+        assertEquals(com.hongguotv.core.VideoFrameMode.ZOOM, MobilePrefsStore(context).defaultFrameMode)
+        assertEquals(com.hongguotv.core.VideoFrameMode.ZOOM, prefs.effectiveFrameMode("series-1"))
+
+        prefs.saveSeriesOverride("series-1", MobileSeriesOverride(frameMode = com.hongguotv.core.VideoFrameMode.FILL))
+        assertEquals(com.hongguotv.core.VideoFrameMode.FILL, MobilePrefsStore(context).effectiveFrameMode("series-1"))
+
+        val view = MobileFrameModePlayerView(context)
+        view.simulateVideoAspectRatioChangedForTest(16f / 9f)
+        assertEquals(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT, view.resizeMode)
+        assertEquals(16f / 9f, view.currentAppliedAspectRatioForTest(), 0.001f)
+
+        view.applyFrameMode(com.hongguotv.core.VideoFrameMode.ZOOM)
+        assertEquals(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM, view.resizeMode)
+
+        view.applyFrameMode(com.hongguotv.core.VideoFrameMode.FILL)
+        assertEquals(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL, view.resizeMode)
+
+        view.applyFrameMode(com.hongguotv.core.VideoFrameMode.PORTRAIT_9_16)
+        view.simulateVideoAspectRatioChangedForTest(16f / 9f)
+        assertEquals(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT, view.resizeMode)
+        assertEquals(9f / 16f, view.currentAppliedAspectRatioForTest(), 0.001f)
+
+        view.applyFrameMode(com.hongguotv.core.VideoFrameMode.WIDE_16_9)
+        view.simulateVideoAspectRatioChangedForTest(4f / 3f)
+        assertEquals(16f / 9f, view.currentAppliedAspectRatioForTest(), 0.001f)
+
+        view.applyFrameMode(com.hongguotv.core.VideoFrameMode.CLASSIC_4_3)
+        view.simulateVideoAspectRatioChangedForTest(16f / 9f)
+        assertEquals(4f / 3f, view.currentAppliedAspectRatioForTest(), 0.001f)
+    }
 }

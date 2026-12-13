@@ -41,6 +41,9 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -49,7 +52,6 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
-import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import com.hongguotv.core.Detail
@@ -61,6 +63,7 @@ import com.hongguotv.core.Rendition
 import com.hongguotv.core.RequestScope
 import com.hongguotv.core.Series
 import com.hongguotv.core.TimedComments
+import com.hongguotv.core.VideoFrameMode
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import org.json.JSONObject
@@ -103,7 +106,7 @@ class MobilePlayerActivity : Activity() {
     internal lateinit var episodePager: ViewPager2
         private set
     private val episodeAdapter = EpisodePagerAdapter()
-    private lateinit var playerView: PlayerView
+    private lateinit var playerView: MobileFrameModePlayerView
     private lateinit var danmakuView: MobileDanmakuView
 
     private lateinit var controlsOverlay: FrameLayout
@@ -116,6 +119,8 @@ class MobilePlayerActivity : Activity() {
     private lateinit var playPauseLabel: TextView
     private lateinit var speedBtn: TextView
     private lateinit var qualityChipBtn: TextView
+    private lateinit var frameModeBtn: TextView
+    private var activeFrameMode: VideoFrameMode = VideoFrameMode.FIT
     private lateinit var favRailIcon: ImageView
     private lateinit var favRailText: TextView
     private lateinit var lockRailIcon: ImageView
@@ -277,8 +282,10 @@ class MobilePlayerActivity : Activity() {
         episodePagerCount = maxOf(intent.getIntExtra("episode_count", 0), episodeIndex + 1, 1)
         danmakuEnabled = runtime.prefs.danmakuEnabled
         previewEnabled = runtime.prefs.seekPreviewEnabled
+        activeFrameMode = runtime.prefs.defaultFrameMode
         buildUi()
         setContentView(rootFrame)
+        applyImmersiveSystemBars()
         titleText.text = series.title
         // 进度和单剧设置均为 JSON，避免在界面线程解析历史列表。
         auxExecutor.execute {
@@ -303,6 +310,9 @@ class MobilePlayerActivity : Activity() {
                     speedBtn.text = PlaybackSpeed.label(activeSpeed)
                     introSeconds = settings?.skipIntroSeconds ?: runtime.prefs.defaultSkipIntroSeconds
                     outroSeconds = settings?.skipOutroSeconds ?: runtime.prefs.defaultSkipOutroSeconds
+                    activeFrameMode = settings?.frameMode ?: runtime.prefs.defaultFrameMode
+                    frameModeBtn.text = activeFrameMode.shortLabel
+                    playerView.applyFrameMode(activeFrameMode)
                 }
                 if (detailGeneration == 0L) loadDetailAndPlay()
             }
@@ -432,11 +442,12 @@ class MobilePlayerActivity : Activity() {
         val dp = { v: Int -> MobileStyle.dp(this, v) }
         rootFrame = PlayerGestureFrame(this).apply { setBackgroundColor(Color.BLACK) }
 
-        playerView = (LayoutInflater.from(this).inflate(R.layout.mobile_player_view, rootFrame, false) as PlayerView).apply {
+        playerView = (LayoutInflater.from(this).inflate(R.layout.mobile_player_view, rootFrame, false) as MobileFrameModePlayerView).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
+            applyFrameMode(activeFrameMode)
         }
         danmakuView = MobileDanmakuView(this).apply {
             setDanmakuEnabled(runtime.prefs.danmakuEnabled)
@@ -705,6 +716,8 @@ class MobilePlayerActivity : Activity() {
         btnRow.addView(speedBtn)
         qualityChipBtn = bottomPillButton("${runtime.prefs.preferredQuality}P") { showQualityAndEffectsDialog() }
         btnRow.addView(qualityChipBtn)
+        frameModeBtn = bottomPillButton(activeFrameMode.shortLabel) { showFrameModeDialog() }
+        btnRow.addView(frameModeBtn)
         btnRow.addView(bottomPillButton("选集", last = true) { showEpisodesDialog() })
 
         bottomWrap.addView(btnRow)
@@ -1178,6 +1191,7 @@ class MobilePlayerActivity : Activity() {
                 rightRail.getChildAt(i).visibility = if (locked) View.GONE else View.VISIBLE
             }
         }
+        applyImmersiveSystemBars()
     }
 
     private fun loadDetailAndPlay() {
@@ -1456,6 +1470,7 @@ class MobilePlayerActivity : Activity() {
                     if (!current()) return
                     stopWaiting()
                     firstFrame = true
+                    playerView.setBackgroundColor(Color.BLACK)
                     recovery.markStarted()
                     if (exo.playbackState == Player.STATE_BUFFERING) startWaiting()
                     loadingBox.visibility = View.GONE
@@ -1697,6 +1712,7 @@ class MobilePlayerActivity : Activity() {
         stopWaiting()
         main.removeCallbacks(progressTicker)
         firstFrame = false
+        if (::playerView.isInitialized) playerView.setBackgroundColor(Color.TRANSPARENT)
         prefetchStarted = false
         currentAttachedEpisodeId = null
         decoderName = null
@@ -1884,6 +1900,7 @@ class MobilePlayerActivity : Activity() {
                 playEpisode(episodeIndex, pos, tier.url)
             })
         }
+        opts += ("画面铺设：${activeFrameMode.label}" to { showFrameModeDialog() })
         opts += ("CAS 画面锐化：${runtime.prefs.casLevel.label}" to {
             val levels = MobileCasLevel.entries
             val next = levels[(levels.indexOf(runtime.prefs.casLevel) + 1) % levels.size]
@@ -2083,6 +2100,72 @@ class MobilePlayerActivity : Activity() {
         if (!runCatching { enterPictureInPictureMode(params.build()) }.getOrDefault(false)) {
             Toast.makeText(this, "暂时无法进入画中画", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun applyAndSaveFrameMode(mode: VideoFrameMode, asDefault: Boolean = false) {
+        activeFrameMode = mode
+        if (::frameModeBtn.isInitialized) frameModeBtn.text = mode.shortLabel
+        if (::playerView.isInitialized) playerView.applyFrameMode(mode)
+        val cur = runtime.prefs.seriesOverride(series.id)
+        if (asDefault) {
+            runtime.prefs.defaultFrameMode = mode
+            runtime.prefs.saveSeriesOverride(series.id, cur?.copy(frameMode = null))
+            Toast.makeText(this, "已设为全局默认铺设：${mode.label}", Toast.LENGTH_SHORT).show()
+        } else {
+            runtime.prefs.saveSeriesOverride(
+                series.id,
+                (cur ?: MobileSeriesOverride()).copy(frameMode = mode),
+            )
+            Toast.makeText(this, "本剧画面铺设已切换为：${mode.label}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showFrameModeDialog() {
+        val modes = VideoFrameMode.entries
+        val labels = modes.map { mode ->
+            val cur = if (mode == activeFrameMode) " [当前]" else ""
+            "${mode.label}$cur — ${mode.description}"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("视频铺设类型")
+            .setItems(labels) { _, idx ->
+                applyAndSaveFrameMode(modes[idx], asDefault = false)
+            }
+            .setNeutralButton("设为全局默认") { _, _ ->
+                applyAndSaveFrameMode(activeFrameMode, asDefault = true)
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun applyImmersiveSystemBars() {
+        val win = window ?: return
+        val controller = WindowCompat.getInsetsController(win, win.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        if (isLandscape || locked || !controlsVisible) {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyImmersiveSystemBars()
+        if (::playerView.isInitialized) {
+            playerView.post {
+                if (!destroyed && ::playerView.isInitialized) {
+                    playerView.applyFrameMode(activeFrameMode)
+                }
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyImmersiveSystemBars()
     }
 
     private fun toggleOrientation() {

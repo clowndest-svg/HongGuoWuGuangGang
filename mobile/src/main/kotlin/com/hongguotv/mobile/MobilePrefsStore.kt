@@ -9,6 +9,7 @@ import android.util.Base64
 import com.hongguotv.core.AccountCredentials
 import com.hongguotv.core.PlaybackSpeed
 import com.hongguotv.core.Series
+import com.hongguotv.core.VideoFrameMode
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -34,6 +35,7 @@ internal data class MobileSeriesOverride(
     val skipIntroSeconds: Int? = null,
     val skipOutroSeconds: Int? = null,
     val speed: Float? = null,
+    val frameMode: VideoFrameMode? = null,
 )
 
 internal data class MobileBookmark(
@@ -107,6 +109,13 @@ internal class MobilePrefsStore(context: Context) {
         get() = prefs.getBoolean("danmaku_enabled", true)
         set(value) = prefs.edit().putBoolean("danmaku_enabled", value).apply()
 
+    var defaultFrameMode: VideoFrameMode
+        get() = VideoFrameMode.fromStored(prefs.getString("default_frame_mode", null))
+        set(value) = prefs.edit().putString("default_frame_mode", value.name).apply()
+
+    fun effectiveFrameMode(seriesId: String): VideoFrameMode =
+        seriesOverride(seriesId)?.frameMode ?: defaultFrameMode
+
     var defaultSkipIntroSeconds: Int
         get() = prefs.getInt("skip_intro", 0).takeIf { it in skipOptions } ?: 0
         set(value) = prefs.edit().putInt("skip_intro", value.takeIf { it in skipOptions } ?: 0).apply()
@@ -133,21 +142,25 @@ internal class MobilePrefsStore(context: Context) {
         val intro = if (o.has("intro")) o.optInt("intro").takeIf { it in skipOptions } else null
         val outro = if (o.has("outro")) o.optInt("outro").takeIf { it in skipOptions } else null
         val speed = if (o.has("speed")) PlaybackSpeed.normalize(o.optDouble("speed", 1.0).toFloat()) else null
-        return MobileSeriesOverride(intro, outro, speed).takeIf {
-            it.skipIntroSeconds != null || it.skipOutroSeconds != null || it.speed != null
+        val frameMode = VideoFrameMode.fromStoredOrNull(o.optString("frameMode").takeIf { it.isNotBlank() })
+        return MobileSeriesOverride(intro, outro, speed, frameMode).takeIf {
+            it.skipIntroSeconds != null || it.skipOutroSeconds != null || it.speed != null || it.frameMode != null
         }
     }
 
     fun saveSeriesOverride(seriesId: String, value: MobileSeriesOverride?): Unit = synchronized(mutationLock) {
         if (seriesId.isBlank()) return@synchronized
         val root = readOverrides()
-        if (value == null || (value.skipIntroSeconds == null && value.skipOutroSeconds == null && value.speed == null)) {
+        if (value == null || (value.skipIntroSeconds == null && value.skipOutroSeconds == null &&
+                value.speed == null && value.frameMode == null)
+        ) {
             root.remove(seriesId)
         } else {
             val row = JSONObject()
             value.skipIntroSeconds?.let { row.put("intro", it) }
             value.skipOutroSeconds?.let { row.put("outro", it) }
             value.speed?.let { row.put("speed", PlaybackSpeed.normalize(it).toDouble()) }
+            value.frameMode?.let { row.put("frameMode", it.name) }
             root.put(seriesId, row)
         }
         prefs.edit().putString("series_overrides", root.toString()).apply()

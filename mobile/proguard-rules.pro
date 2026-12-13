@@ -10,3 +10,4 @@
 -keep class androidx.media3.effect.PreviewingSingleInputVideoGraph$Factory { *; }
 -keep class androidx.media3.common.VideoFrameProcessor$Factory { *; }
 -keep class androidx.media3.common.PreviewingVideoGraph$Factory { *; }
+-keep class com.hongguotv.mobile.MobileFrameModePlayerView { public <init>(...); }
