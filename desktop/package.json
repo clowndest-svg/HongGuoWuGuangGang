@@ -1,0 +1,79 @@
+{
+  "name": "hongguotv-desktop",
+  "version": "1.0.6",
+  "description": "红果短剧电脑版（Vue 3 + Electron + FFmpeg 8 VVC 影院客户端）",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "type-check": "vue-tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "build": "vite build && tsc -p tsconfig.node.json",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "test:updater": "node --experimental-strip-types tests/updater.test.mjs",
+    "pack:win": "npm run build && electron-builder --win nsis"
+  },
+  "dependencies": {
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.1",
+    "electron": "35.7.5",
+    "electron-builder": "^26.0.12",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.11",
+    "vue-tsc": "^2.2.4"
+  },
+  "build": {
+    "appId": "com.hongguotv.desktop",
+    "productName": "红果短剧电脑版",
+    "copyright": "Copyright © 2026 HongGuoTV",
+    "directories": {
+      "output": "release-dist"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/jre",
+        "to": "jre"
+      },
+      {
+        "from": "resources/ffmpeg",
+        "to": "ffmpeg"
+      },
+      {
+        "from": "resources/bridge",
+        "to": "bridge"
+      },
+      {
+        "from": "build-assets/app-icon.png",
+        "to": "app-icon.png"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build-assets/app-icon.png",
+      "artifactName": "hongguotv-desktop-${version}-win64.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "红果短剧电脑版",
+      "installerLanguages": [
+        "zh_CN"
+      ]
+    }
+  }
+}

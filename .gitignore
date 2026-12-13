@@ -1,0 +1,44 @@
+# 签名材料、密钥与本机环境配置（严禁提交）
+keystore/
+keystore.properties
+local.properties
+*.jks
+*.keystore
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+.env.*
+
+# 含本机私钥路径的运维发布脚本
+tools/publish-*.ps1
+tools/upload-reward-qr.ps1
+
+# Gradle / Kotlin / IDE / 系统构建产物与缓存
+.gradle/
+.kotlin/
+.cxx/
+build/
+**/build/
+output/
+.agents/
+.idea/
+.vscode/
+*.iml
+*.hprof
+.DS_Store
+Thumbs.db
+
+# 桌面端（Electron + Vue 3）构建产物与运行时大文件
+desktop/node_modules/
+desktop/dist/
+desktop/dist-electron/
+desktop/release-dist/
+desktop/resources/ffmpeg/
+desktop/resources/jre/
+desktop/resources/bridge/*.jar
+
+# 官网门户构建产物与依赖
+portal/node_modules/
+portal/dist/

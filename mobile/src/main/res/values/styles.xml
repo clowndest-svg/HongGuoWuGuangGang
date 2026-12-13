@@ -1,0 +1,17 @@
+<resources>
+    <style name="MobileAppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#FF4B3E</item>
+        <item name="android:windowBackground">#0B0C10</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">#0D0F15</item>
+        <item name="android:alertDialogTheme">@style/MobileDialogTheme</item>
+    </style>
+    <style name="MobileDialogTheme" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#FF4B3E</item>
+        <item name="android:windowBackground">@drawable/mobile_dialog_surface</item>
+        <item name="android:textColorPrimary">#F6F7FB</item>
+        <item name="android:textColorSecondary">#9DA5B8</item>
+        <item name="android:backgroundDimAmount">0.72</item>
+    </style>
+</resources>

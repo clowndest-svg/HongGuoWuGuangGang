@@ -1,2 +1,111 @@
-# HongGuoWuGuangGang
-红果无广告软件(TV端，安卓端，pc端三端），可登录账户更新历史收藏
+# 红果短剧无广告全平台客户端（TV 电视 / 安卓手机平板 / Windows 电脑）
+
+开源、无广告的红果短剧全平台客户端工程，基于共享协议内核 [`:core`](core/) 打造，覆盖 **全品牌安卓电视 TV 端**、**安卓手机 / 平板端**、**Windows 电脑桌面端** 以及 **全平台整合下载门户**，支持账号登录（扫码 / 短信）、历史与收藏云同步、待上线新季预约与上线提醒，并在全端集成 RSA-2048 数字签名自动检查更新与公共 DoH 抗 DNS 异常兜底能力。
+
+> **整合下载中心（自动适配 PC 与手机浏览器，仅提供当前最新稳定版）**：  
+> **https://scientificexploration.art/apps/** （或 https://www.scientificexploration.art/apps/ ）
+
+---
+
+## 一、三端最新版安装包下载与校验清单
+
+全部安装包均为**永久免费使用**，客户端内置 RSA-2048 签名更新校验（仅检测到服务器存在更高版本时温和提示升级，无新版时静默不打扰）。
+
+| 平台 | 最新版本 (`versionCode`) | 安装包体积 | SHA-256 校验值 | HTTPS 下载直链 |
+| :--- | :--- | :--- | :--- | :--- |
+| **全品牌电视 TV 版**<br>（小米/红米/华为/荣耀/海信/TCL/创维/索尼/安卓盒子） | `v0.16.45` (`66`)<br>`com.hongguotv.xiaomi` | `3,698,740 B`<br>（约 3.53 MB） | `438a074cb88489593afa9b08357a0bc288fc700827fb6308d9f6fb1a34b52f80` | [下载 HongGuoTV-TV.apk](https://scientificexploration.art/hongguotv/HongGuoTV-TV.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/HongGuoTV-TV.apk`） |
+| **安卓手机 / 平板端**<br>（Android 6.0+ 手机、折叠屏与平板） | `v1.0.7` (`8`)<br>`com.hongguotv.mobile` | `3,183,904 B`<br>（约 3.04 MB） | `7800b273d8316086dafa8217543c933f8cd16d06dbc4f4c079c95d3581620519` | [下载 HongGuo-Mobile.apk](https://scientificexploration.art/hongguotv/mobile/HongGuo-Mobile.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/mobile/HongGuo-Mobile.apk`） |
+| **Windows 电脑桌面端**<br>（Win10 / Win11 64 位，免配环境） | `v1.0.6` (`10006`)<br>`com.hongguotv.desktop` | `174,720,840 B`<br>（约 166.63 MB） | `291a47c9581427ccdb9de385639e95fb32f00eb44f682658a20b4392ed6efcc1` | [下载 HongGuo-Desktop-Setup.exe](https://scientificexploration.art/hongguotv/desktop/HongGuo-Desktop-Setup.exe)<br>（IP 备用：`http://124.220.54.64/hongguotv/desktop/HongGuo-Desktop-Setup.exe`） |
+
+### 安装指引
+- **电视 TV 版**：在电视/盒子系统设置中开启「允许安装未知来源的应用」，使用 U 盘拷贝 `HongGuoTV-TV.apk` 或通过小米电视助手/电视浏览器安装即可；覆盖旧版自动保留账号与追剧记录，后续联网进首页可直接在弹出提示中一键在线升级。
+- **安卓手机 / 平板端**：下载 `HongGuo-Mobile.apk` 后在文件管理中直接点击安装，允许「安装未知应用」权限即可使用。
+- **Windows 电脑端**：双击 `HongGuo-Desktop-Setup.exe` 按中文安装向导完成安装（内置精简 JRE 17 与 FFmpeg 8 VVC 解码器，无需手动配置任何环境变量；如遇 SmartScreen 提示点击「更多信息」→「仍要运行」）。
+
+---
+
+## 二、核心功能与全平台特性
+
+### 1. 共享内核 [`:core`](core/)
+- **账号与云同步**：支持红果账号扫码/短信登录、云端追剧收藏、历史进度双向同步与待上线新季预约管理。
+- **高性能零拷贝流解密**：重构 `MediaCrypto` 复用 `ThreadLocal` `AES/CTR/NoPadding` `Cipher` 与就地计数器运算，结合 `2 MB` 流式 HTTP Range 分段，大幅降低弱设备（尤其 32 位电视芯片）CPU 与 GC 抖动。
+- **抗 DNS 异常公共 DoH 兜底**：内置 [`ResilientDns`](core/src/main/kotlin/com/hongguotv/core/ResilientDns.kt)，系统 DNS 正常时零开销直通，遇到路由器/宽带/电视 DNS 抽风出现 `UnknownHostException` 时自动回退至阿里（`223.5.5.5` / `223.6.6.6`）与腾讯（`1.12.12.12`）纯 IP HTTPS DoH 解析（严格过滤回环、私网与 CGNAT 地址并带 TTL 缓存）。
+
+### 2. 全品牌电视 TV 版 [`:app`](app/)
+- **全品牌遥控与防熄屏**：兼容小米、华为、海信、TCL、创维、索尼等电视及盒子遥控键码，支持 0%–5% 过扫描边缘保护、5 套界面主题、长辈大字、播放/暂停亮屏保活（30 分钟防烧屏自动释放）及系统电源/主页键直通。
+- **画幅自由与 32 位老电视 1080P 稳播**：支持按剧独立记忆画面铺设（完整 / 等比铺满 / 拉伸铺满 / 锁定 9:16 / 16:9 / 4:3）与 TextureView 防拉伸兼容渲染；硬解路径移除 50ms 实验性前置丢帧并区分多轨 FourCC 校验，彻底消除 `OMX.amlogic` 等芯片 1080P HEVC 卡顿、音画不同轨及黑屏问题；针对 ≤2.5GB 内存设备自动降载多路预读、节流弹幕并开放音频欠载时钟修复。
+- **画质增强与伴机联动**：1080P 高码率协商、GLSL CAS 自适应锐化、人声清晰增益、手机局域网遥控及电脑伴机 VVC 转码接管、首页新版自动弹窗更新。
+
+### 3. 安卓手机 / 平板端 [`:mobile`](mobile/)
+- **抖音级竖屏交互体验**：随心看与正片播放器采用 `ViewPager2` + `TextureView` 丝滑上下滑屏切集/切剧，支持双击红心追剧、手势拖动定位与雪碧图预览、长按 `2.0×` 倍速及防误触锁屏。
+- **剧场智能排序与极速响应**：搜索结果按系列聚合 + 爆火热度优先 + 第 1 季至第 N 季严格升序排列；无 Cookie 独立并发 Feed 通道、`ViewHolder` 复用、异步片库读取及顶部安全区域（Insets）防遮挡。
+- **播放自愈与投屏**：规范流标识去重 + 4 次有界故障自愈与原子化兼容回退（根治解码异常循环与后台流量消耗），默认禁用未验证 VVC 流，支持一键投屏至局域网电视。
+
+### 4. Windows 电脑端 [`:desktop-bridge`](desktop-bridge/) + [`desktop/`](desktop/)
+- **Vue 3 + Electron 暗色桌面影院**：全局搜索联想、随心看/剧场/排行榜/追剧预约管理、置顶画中画小窗、系统托盘驻留、全套键盘/滚轮快捷键与长片 2 小时弹幕窗。
+- **1080P HEVC 直出 + FFmpeg 8 VVC 实时转码**：本地仅监听 `127.0.0.1` 的鉴权桥接服务提供直出与 FFmpeg 8 实时转码（`aresample` / `avoid_negative_ts` 音画对齐、任意进度拖动 Seek、子进程树与句柄无条件回收、退出硬超时兜底）、跨域 WebGL2 CAS 锐化防黑屏回退与 Web Audio 人声清晰增益。
+- **TV 伴机服务 & HTTPS 主备更新**：内置一键局域网 TV 伴机转码服务，更新器优先使用 HTTPS 主路线并在传输异常时自动切换 IP 备用路线（严格校验 RSA-2048 签名、防回滚版本号与 SHA-256）。
+
+---
+
+## 三、仓库模块结构
+
+| 目录 | 说明 |
+| :--- | :--- |
+| [`core/`](core/) | Kotlin 共享内核：红果内容/目录/账号协议、流加解密 `MediaCrypto`、`ResilientDns`、RSA-2048 更新校验 |
+| [`app/`](app/) | 全品牌安卓电视 TV 版客户端（Android 6.0+ / API 21 兼容构建，Media3 1.8.0） |
+| [`mobile/`](mobile/) | 安卓手机与平板端客户端（竖屏沉浸交互、剧场排版、投屏电视与移动更新器） |
+| [`desktop-bridge/`](desktop-bridge/) | Windows 电脑端本地 Kotlin 桥接内核（127.0.0.1 HTTP/Range 服务、FFmpeg 8 调度、TV 伴机中继） |
+| [`desktop/`](desktop/) | Windows 电脑端 Electron + Vue 3 + TypeScript 桌面外壳与 WebGL2 渲染前端 |
+| [`portal/`](portal/) | Vue 3 + Vite 全平台软件聚合展示与分发下载门户源码 |
+| [`decoder-ffmpeg/`](decoder-ffmpeg/) | Android 5 (`legacyAudio`) 兼容音频解码扩展模块 |
+| [`tools/`](tools/) | 发布契约校验与端到端回归测试辅助脚本（本地含私钥路径的发布脚本已由 `.gitignore` 排除） |
+
+---
+
+## 四、本地编译与运行测试指南
+
+### 环境要求
+- **JDK 17**（Gradle 构建与 `:desktop-bridge` 编译运行）
+- **Android SDK 36 & Build Tools 36.0.0**（构建 `:app` 与 `:mobile` 时配置 `ANDROID_HOME` 或本机 `local.properties`）
+- **Node.js 20+ / npm**（构建 `desktop/` 与 `portal/`）
+
+### 1. 运行全模块测试与打包 Android APK
+```powershell
+# 运行共享内核、TV 端、手机端与桌面桥接单元测试及 Lint
+.\gradlew.bat :core:test :app:testDebugUnitTest :app:lintDebug :mobile:testDebugUnitTest :mobile:lintDebug :desktop-bridge:test --no-daemon
+
+# 编译桌面端桥接 Fat JAR
+.\gradlew.bat :desktop-bridge:fatJar --no-daemon
+```
+> **签名提醒**：构建 Release APK 需自备本地 `keystore.properties` 与 `.jks` 证书（或设置 `HONGGUOTV_KEYSTORE` 等环境变量），签名文件已被 `.gitignore` 严格忽略，切勿提交到版本库。
+
+### 2. 编译与打包 Windows 电脑端
+```powershell
+# 1. 将编译好的桥接包复制到 desktop/resources/bridge/desktop-bridge-all.jar
+Copy-Item .\desktop-bridge\build\libs\desktop-bridge-all.jar .\desktop\resources\bridge\desktop-bridge-all.jar -Force
+# （自行本地打包 NSIS 安装包时，还需在 desktop/resources/ffmpeg/ 与 desktop/resources/jre/ 放入对应 Windows 64 位 ffmpeg.exe 与 JRE 17 运行时）
+
+# 2. 运行类型检查、单元测试、前端编译与安装包构建
+Set-Location .\desktop
+npm install
+npm run type-check
+npm test
+npm run build
+npm run pack:win
+```
+
+### 3. 构建整合下载门户
+```powershell
+Set-Location .\portal
+npm install
+npm run type-check
+npm run build
+```
+
+---
+
+## 五、开源许可与免责声明
+
+- 本项目源码遵循 **GNU General Public License v3.0 (GPL-3.0)** 开源协议，详见 [`LICENSE`](LICENSE) 与第三方依赖声明 [`NOTICE.md`](NOTICE.md)。
+- 软件及全部安装包仅供个人学习、技术研究与家庭局域网测试交流使用，禁止用于任何商业盈利或违法违规用途；所有视频内容均直接源自官方公开服务，项目本身不存储、不分发任何版权视频资源。

@@ -1,0 +1,91 @@
+{
+  "site": {
+    "title": "自研全平台软件发布中心",
+    "tagline": "全部软件永久免费下载使用 · 仅保留最新稳定版本 · 内置签名自动更新检测",
+    "reward": {
+      "title": "感谢支持独立软件开发",
+      "subtitle": "所有软件与全部三端安装包均免费开放下载。如果软件对您有帮助，欢迎微信扫码友情打赏一杯咖啡（完全自愿，绝不强制，关闭即可继续免费下载）。",
+      "qrImageUrl": "./assets/wechat-reward-qr.jpg",
+      "notice": "温馨提示：打赏完全自愿；安装包已为您自动开始下载，无需等待。"
+    }
+  },
+  "apps": [
+    {
+      "id": "hongguo",
+      "name": "红果短剧 全平台版",
+      "subtitle": "全品牌电视 TV / Windows 电脑桌面 / 安卓手机平板 · 三端云同步高清短剧客户端",
+      "category": "影音视听",
+      "icon": "./assets/apps/hongguo-icon.png",
+      "description": "专为电视遥控大屏、Windows 高刷桌面与安卓触控手机深度打造的红果短剧全平台播放器。支持账号扫码/短信登录、云端追剧收藏与新季预约全闭环、1080P 高码率协商、CAS 画面锐化、人声清晰增益、TV 暂停防熄屏及电脑端 FFmpeg 8 伴机转码，全部三端均已集成服务器签名在线更新提醒。",
+      "highlights": [
+        "三端全覆盖：全品牌 TV / Windows 电脑 / 安卓手机平板",
+        "画质与音质增强：1080P 高码率 + CAS 锐化 + 人声清晰",
+        "追剧云同步：历史、收藏、待上线新季预约与上线角标提醒",
+        "一次安装免 U 盘：内置 RSA-2048 签名自动检查更新提醒"
+      ],
+      "platforms": [
+        {
+          "key": "tv",
+          "label": "电视 TV 版",
+          "deviceSupport": "小米 / 华为 / 海信 / TCL / 创维 / 索尼及各类安卓电视盒子（Android 6.0+）",
+          "downloadUrl": "/hongguotv/HongGuoTV-TV.apk",
+          "manifestUrl": "/hongguotv/manifest.json",
+          "fallbackVersion": "0.16.45",
+          "fallbackSizeText": "约 3.53 MB",
+          "installSteps": [
+            "1. 在电视/盒子系统设置 →「账号与安全」或「安全与隐私」中开启「允许安装未知来源的应用」。",
+            "2. 点击本页上方「免费下载最新版」获取 HongGuoTV-TV.apk，复制到 FAT32/exFAT U 盘根目录后插入电视 USB 口安装（或直接在电视浏览器/小米电视助手推送安装）。",
+            "3. 已安装过旧版小米电视端的设备直接覆盖安装即可，所有登录态、追剧记录与偏好设置完全保留。",
+            "4. 安装完成后，以后启动进入首页检测到服务器有新版时会自动弹出一次更新提醒，一键确认即可在线升级，永久告别反复插 U 盘。"
+          ],
+          "features": [
+            "抗 DNS 异常与免配置公共 DoH 兜底：当电视或宽带自带 DNS 抽风出现「无法解析服务器域名」时，自动回退阿里/腾讯纯 IP HTTPS DoH 解析（带内网隔离防劫持与 TTL 缓存），大幅提升剧集加载成功率。",
+            "32 位老电视 1080P 极速稳播与全机型零副作用：硬解路径移除 50ms 实验性前置丢帧保护（根治 Amlogic 等电视 1080P HEVC 卡顿与音画不同轨），重构流解密复用 Cipher 与就地计算显著降低 32 位 CPU 与 GC 抖动，并扩充至 2MB 流式分段与低内存弹幕/音频时钟协同优化。",
+            "多轨防黑屏与按剧独立画面铺设：多轨片源 FourCC 实测校验防黑屏，播放菜单一键直达「画面」设置（完整/等比/拉伸/锁定比例）与 TextureView 防拉伸兼容渲染，彻底解决部分电视横屏拉宽变形。",
+            "首页自动弹窗更新与全品牌遥控适配：检测到服务器有新版时首页自动弹出一次升级确认（不打断看剧），兼容全品牌遥控器、防烧屏亮屏保活、1080P 高码率、GLSL CAS 锐化与新季预约。"
+          ]
+        },
+        {
+          "key": "desktop",
+          "label": "Windows 电脑版",
+          "deviceSupport": "Windows 10 / Windows 11 (64 位)，免配 Java / FFmpeg 环境变量",
+          "downloadUrl": "/hongguotv/desktop/HongGuo-Desktop-Setup.exe",
+          "manifestUrl": "/hongguotv/desktop/manifest.json",
+          "fallbackVersion": "1.0.6",
+          "fallbackSizeText": "约 166.63 MB",
+          "installSteps": [
+            "1. 点击上方「免费下载最新版」获取中文安装向导 HongGuo-Desktop-Setup.exe。",
+            "2. 双击安装程序（若出现 Windows SmartScreen 筛选提示，点击「更多信息」→「仍要运行」），按中文向导选择安装路径即可完成，已内置精简运行环境与 FFmpeg 8 解码器，无需额外安装任何依赖。",
+            "3. 覆盖升级安装会自动保留您的登录记录与本地设置；软件启动后仅在检测到服务器有新版时温和提示一次升级。"
+          ],
+          "features": [
+            "Vue 3 + Electron 暗色影院 & 抗 DNS 异常：集成系统 DNS 失败自动回退阿里/腾讯公共 DoH 解析（带内网安全过滤与 TTL 缓存）；全局搜索、置顶画中画小窗、托盘驻留、换集抗竞态及缓冲/暂停期时钟防误判。",
+            "1080P HEVC 原生直出 + FFmpeg 8 VVC 实时转码：集成核心复用 Cipher 零拷贝解密与 2MB 本地流式分块、补充 avoid_negative_ts 与 aresample 音画时间戳对齐参数，并保留 WebGL2 CAS 锐化防黑屏回退与人声清晰增益。",
+            "TV 画质伴机 & 投屏：在「伴机」页一键启动伴机转码服务（46521 端口，默认生成随机安全配对令牌），助老旧电视畅播高码率与 ByteVC2 剧集。",
+            "HTTPS 主备升级与安全退出：优先 HTTPS 加密检查与下载更新并支持 IP 备用自动回退、静默后台检测偶发断网不打扰、本地校验 RSA-2048 数字签名，退出带硬截止保护防桥接挂死。"
+          ]
+        },
+        {
+          "key": "mobile",
+          "label": "安卓手机 / 平板版",
+          "deviceSupport": "Android 6.0+ 手机、折叠屏与安卓平板横屏大屏自适应",
+          "downloadUrl": "/hongguotv/mobile/HongGuo-Mobile.apk",
+          "manifestUrl": "/hongguotv/mobile/manifest.json",
+          "fallbackVersion": "1.0.7",
+          "fallbackSizeText": "约 3.04 MB",
+          "installSteps": [
+            "1. 使用手机或平板浏览器点击上方「免费下载最新版」，下载 HongGuo-Mobile.apk。",
+            "2. 在系统文件管理或浏览器下载列表点击 APK 安装；若提示需要授权「安装未知应用」，允许后系统会自动继续完成安装。",
+            "3. 后续有新版时，App 将在底部无遮挡提醒条与弹窗中提醒您一键在线更新（若服务器上无新版则静默不打扰）。"
+          ],
+          "features": [
+            "抗 DNS 异常与极速零拷贝解密：系统 DNS 抽风时自动回退阿里/腾讯公共 DoH 解析确保顺畅看剧；同步集成核心复用 Cipher 零拷贝解密与 2MB 流式分段，大幅降低播放 CPU 占用与手机发热。",
+            "根治解码异常循环与偷跑流量：统一规范流标识与 4 次有界自愈预算、原子化兼容回退防重入，默认禁用未实测支持的 VVC 并完成多轨 MP4/stsd 探测，彻底告别“解码异常”无限弹窗。",
+            "全面消除卡顿：随心看启用无 Cookie 独立并发通道与有界预加载、剧场卡片复用 ViewHolder、追剧/我的页全异步加载与不可变收藏快照，大幅降低切页与滑动掉帧。",
+            "抖音级丝滑竖屏与防遮挡排版：支持上下滑屏换集、双击追剧、雪碧图拖动、长按 2.0× 倍速与防误触锁屏；状态栏安全边界、1080P 锐化/人声增强与一键投屏电视。"
+          ]
+        }
+      ]
+    }
+  ]
+}

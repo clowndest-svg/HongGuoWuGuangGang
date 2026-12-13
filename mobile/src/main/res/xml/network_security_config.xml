@@ -1,0 +1,9 @@
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true"/>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">124.220.54.64</domain>
+        <domain includeSubdomains="true">douyinvod.com</domain>
+        <domain includeSubdomains="true">byteicdn.com</domain>
+        <domain includeSubdomains="true">byteimg.com</domain>
+    </domain-config>
+</network-security-config>
