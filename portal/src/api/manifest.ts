@@ -7,6 +7,29 @@ const OFFICIAL_HOSTS = new Set([
   'www.scientificexploration.art',
 ]);
 
+const ALLOWED_MIRROR_PREFIX = 'https://github.com/clowndest-svg/HongGuoWuGuangGang/releases/download/';
+
+/** 仅允许受信任的高速镜像直链（当前为本仓库 GitHub Releases）。 */
+export function sanitizeMirrorUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\s\u0000-\u001F]/.test(trimmed)) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol === 'https:' &&
+      !parsed.username &&
+      !parsed.password &&
+      trimmed.startsWith(ALLOWED_MIRROR_PREFIX)
+    ) {
+      return parsed.href;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 /** 仅允许同源相对路径（./ 或 /）或官方服务器/域名地址，阻止恶意协议与跨域跳转。 */
 export function sanitizePortalUrl(raw: unknown, fallback = '#'): string {
   if (typeof raw !== 'string') return fallback;
@@ -50,6 +73,7 @@ export async function fetchPortalCatalog(): Promise<PortalCatalogData> {
       platforms: app.platforms.map((plat) => ({
         ...plat,
         downloadUrl: sanitizePortalUrl(plat.downloadUrl, '#'),
+        mirrorUrl: sanitizeMirrorUrl(plat.mirrorUrl),
         manifestUrl: plat.manifestUrl ? sanitizePortalUrl(plat.manifestUrl, '') || undefined : undefined,
       })),
     }));
@@ -109,13 +133,16 @@ export async function fetchPlatformLiveManifest(
     const notes = typeof payloadObj.notes === 'string' ? payloadObj.notes.trim() : undefined;
 
     const artifact = (payloadObj.apk ?? payloadObj.installer) as
-      | { size?: unknown; sha256?: unknown }
+      | { size?: unknown; sha256?: unknown; mirrors?: unknown }
       | undefined;
     const sizeBytes = typeof artifact?.size === 'number' ? artifact.size : undefined;
     const sha256 =
       typeof artifact?.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(artifact.sha256)
         ? artifact.sha256.toLowerCase()
         : undefined;
+    const mirrorUrl = Array.isArray(artifact?.mirrors)
+      ? artifact.mirrors.map((m) => sanitizeMirrorUrl(m)).find((m): m is string => Boolean(m))
+      : undefined;
 
     return {
       versionName,
@@ -123,6 +150,7 @@ export async function fetchPlatformLiveManifest(
       sizeBytes,
       sha256,
       notes,
+      mirrorUrl,
       liveLoaded: true,
     };
   } catch {

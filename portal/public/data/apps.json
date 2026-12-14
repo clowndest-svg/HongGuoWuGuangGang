@@ -50,19 +50,21 @@
           "label": "Windows 电脑版",
           "deviceSupport": "Windows 10 / Windows 11 (64 位)，免配 Java / FFmpeg 环境变量",
           "downloadUrl": "/hongguotv/desktop/HongGuo-Desktop-Setup.exe",
+          "mirrorUrl": "https://github.com/clowndest-svg/HongGuoWuGuangGang/releases/download/desktop-v1.0.9/hongguotv-desktop-1.0.9-win64.exe",
+          "mirrorLabel": "GitHub 极速下载（有外网推荐）",
           "manifestUrl": "/hongguotv/desktop/manifest.json",
-          "fallbackVersion": "1.0.8",
+          "fallbackVersion": "1.0.9",
           "fallbackSizeText": "约 166.68 MB",
           "installSteps": [
-            "1. 点击上方「免费下载最新版」获取中文安装向导 HongGuo-Desktop-Setup.exe。",
+            "1. 有外网环境推荐使用绿色「GitHub 极速下载」（约 10~20 秒下完）；国内未翻墙环境直接点击主按钮「免费下载最新版（国内直连）」保底。",
             "2. 双击安装程序（若出现 Windows SmartScreen 筛选提示，点击「更多信息」→「仍要运行」），按中文向导选择安装路径即可完成，已内置精简运行环境与 FFmpeg 8 解码器，无需额外安装任何依赖。",
-            "3. 覆盖升级安装会自动保留您的登录记录与本地设置；软件启动后仅在检测到服务器有新版时温和提示一次升级。"
+            "3. 覆盖升级安装会自动保留您的登录记录与本地设置；客户端内置更新器会自动优选 GitHub 极速镜像并在 8 秒超时或失败后无缝回退至国内服务器。"
           ],
           "features": [
+            "GitHub Releases 极速主通道 + 国内服务器 8 秒自动回退：电脑端自动更新与下载门户支持 GitHub Releases 大带宽直链下载，国内无外网时 8 秒内自动切换回自有服务器，全程保持 RSA-2048 清单签名与 SHA-256 强校验且严禁非白名单跳转。",
             "全屏等速高清防碰撞弹幕 & 弹幕设置浮层：彻底重写弹幕调度与渲染，采用全屏自动放大字号 + 高清粗黑描边/暗底衬框 + 恒定舒适像素滚速 + 严谨像素级防碰撞分轨，避开顶部标题栏不遮挡，并支持播放器底栏随时调节开关/字号/速度/区域/透明度。",
             "手机验证码登录修复 & 三端统一红果影院 UI：短信验证切换至官方 App Passport 通道，透传真实提示与 60 秒重发倒计时并支持常用国家/地区区号与一键转扫码；全面重构统一登录弹窗、圆角输入框、按钮渐变与弹窗毛玻璃遮罩。",
-            "HEIC 封面本地代理 + 独立收藏/历史/预约 + 全屏连播保活：内置白名单封面转码与双层缓存彻底修复破图；左侧独立分栏支持云端+本机合并续播；持久全屏舞台、右侧/底栏锁屏防误触、底栏选集抽屉与千集 50 集分组。",
-            "1080P HEVC 直出 + ByteVC2/VVC 智能避让 + 全链路加速：优先标准 HEVC/H.264 并在解码异常时自动切换兼容片源；核心并发查询与下集预取加速，集成 46521 伴机转码与 RSA-2048 签名更新。"
+            "HEIC 封面代理 + 独立收藏/历史/预约 + 1080P HEVC 与 VVC 自动切换：内置白名单封面转码双层缓存、持久全屏舞台与锁屏防误触、底栏选集抽屉与千集 50 集分组，集成 46521 伴机转码。"
           ]
         },
         {

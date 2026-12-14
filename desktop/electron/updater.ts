@@ -22,8 +22,8 @@ BQIDAQAB
 -----END PUBLIC KEY-----
 `;
 
-export const CURRENT_VERSION_CODE = 10008;
-export const CURRENT_VERSION_NAME = '1.0.8';
+export const CURRENT_VERSION_CODE = 10009;
+export const CURRENT_VERSION_NAME = '1.0.9';
 export const DESKTOP_MANIFEST_URLS = [
   'https://scientificexploration.art/hongguotv/desktop/manifest.json',
   'http://124.220.54.64/hongguotv/desktop/manifest.json',
@@ -37,6 +37,21 @@ export const DESKTOP_DOWNLOAD_BASE = DESKTOP_DOWNLOAD_BASES[0];
 const MAX_INSTALLER_BYTES = 350 * 1024 * 1024;
 const ALLOWED_PACKAGE_NAME = 'com.hongguotv.desktop';
 const INSTALLER_NAME_RE = /^hongguotv-desktop-[0-9][0-9A-Za-z.+-]{0,80}-win64\.exe$/;
+const MIRROR_FAST_TIMEOUT_MS = 8000;
+const PRIMARY_TIMEOUT_MS = 30000;
+const ALLOWED_MIRROR_PREFIXES = [
+  'https://github.com/clowndest-svg/HongGuoWuGuangGang/releases/download/',
+  'https://scientificexploration.art/hongguotv/desktop/',
+] as const;
+const ALLOWED_REDIRECT_HOSTS = new Set([
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'github-releases.githubusercontent.com',
+  'scientificexploration.art',
+  'www.scientificexploration.art',
+  '124.220.54.64',
+]);
 
 export interface DesktopUpdateInfo {
   schema: number;
@@ -49,7 +64,29 @@ export interface DesktopUpdateInfo {
     name: string;
     size: number;
     sha256: string;
+    mirrors?: string[];
   };
+}
+
+function validateMirrorUrl(raw: unknown, installerName: string): string {
+  if (typeof raw !== 'string') throw new Error('更新镜像地址不在白名单中');
+  const trimmed = raw.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('更新镜像地址格式无效');
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username ||
+    parsed.password ||
+    !ALLOWED_MIRROR_PREFIXES.some((prefix) => trimmed.startsWith(prefix)) ||
+    !trimmed.endsWith('/' + installerName)
+  ) {
+    throw new Error('更新镜像地址不在白名单中');
+  }
+  return trimmed;
 }
 
 interface SignedEnvelope {
@@ -110,20 +147,51 @@ export function parseAndVerifyDesktopManifest(
     throw new Error('安装包校验元数据无效');
   }
   payload.installer.sha256 = payload.installer.sha256.toLowerCase();
+  if (payload.installer.mirrors !== undefined) {
+    if (!Array.isArray(payload.installer.mirrors) || payload.installer.mirrors.length > 4) {
+      throw new Error('更新镜像列表格式无效');
+    }
+    payload.installer.mirrors = payload.installer.mirrors.map((m) => validateMirrorUrl(m, payload.installer.name));
+  }
   return payload;
 }
 
-// 请求超时或中途断流时，让响应流将错误传给同一个消费者；按 URL 协议自动选择 HTTPS/HTTP。
-function response(url: string, timeout: number): Promise<http.IncomingMessage> {
+// 请求超时、安全跳转或中途断流时统一流向消费者；限制跳转次数与白名单域名，禁止 HTTPS 降级。
+function response(url: string, timeout: number, remainingRedirects = 5): Promise<http.IncomingMessage> {
   return new Promise((resolve, reject) => {
     const transport = url.startsWith('https:') ? https : http;
     const req = transport.get(url, {
       headers: { 'Cache-Control': 'no-cache', 'User-Agent': 'HongGuoDesktop-Updater/' + CURRENT_VERSION_NAME },
       timeout,
     }, res => {
-      if (res.statusCode === 200) return resolve(res);
+      const status = res.statusCode ?? 0;
+      if (status === 200) return resolve(res);
+      const location = res.headers.location;
+      if ([301, 302, 303, 307, 308].includes(status) && typeof location === 'string' && location.trim()) {
+        res.destroy();
+        if (remainingRedirects <= 0) {
+          return reject(new Error('更新跳转次数过多'));
+        }
+        let target: URL;
+        try {
+          target = new URL(location.trim(), url);
+        } catch {
+          return reject(new Error('更新跳转地址无效'));
+        }
+        if (url.startsWith('https:') && target.protocol !== 'https:') {
+          return reject(new IntegrityError('拒绝非 HTTPS 安全降级跳转'));
+        }
+        if ((target.protocol !== 'https:' && target.protocol !== 'http:') || target.username || target.password) {
+          return reject(new IntegrityError('更新跳转协议受限'));
+        }
+        if (!ALLOWED_REDIRECT_HOSTS.has(target.hostname.toLowerCase())) {
+          return reject(new IntegrityError('更新跳转域名不在白名单内: ' + target.hostname));
+        }
+        response(target.toString(), timeout, remainingRedirects - 1).then(resolve, reject);
+        return;
+      }
       res.destroy();
-      reject(new Error('更新服务器返回 HTTP ' + res.statusCode));
+      reject(new Error('更新服务器返回 HTTP ' + status));
     });
     req.on('timeout', () => req.destroy(new Error('更新连接超时')));
     req.on('error', reject);
@@ -197,12 +265,27 @@ export async function downloadDesktopInstaller(
 
   const partPath = `${finalPath}.part`;
   const { size, sha256, name } = update.installer;
-  const plan = [DESKTOP_DOWNLOAD_BASES[0], DESKTOP_DOWNLOAD_BASES[0], DESKTOP_DOWNLOAD_BASES[1]];
+  const validatedMirrors = (update.installer.mirrors ?? [])
+    .filter((m): m is string => typeof m === 'string')
+    .filter((m) => {
+      try {
+        validateMirrorUrl(m, name);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  const plan: Array<{ url: string; timeoutMs: number }> = [
+    ...validatedMirrors.map((mirrorUrl) => ({ url: mirrorUrl, timeoutMs: MIRROR_FAST_TIMEOUT_MS })),
+    { url: DESKTOP_DOWNLOAD_BASES[0] + name, timeoutMs: PRIMARY_TIMEOUT_MS },
+    { url: DESKTOP_DOWNLOAD_BASES[0] + name, timeoutMs: PRIMARY_TIMEOUT_MS },
+    { url: DESKTOP_DOWNLOAD_BASES[1] + name, timeoutMs: PRIMARY_TIMEOUT_MS },
+  ];
   for (let i = 0; i < plan.length; i++) {
-    const base = plan[i];
+    const candidate = plan[i];
     await fsp.rm(partPath, { force: true });
     try {
-      const res = await response(base + name, 30000);
+      const res = await response(candidate.url, candidate.timeoutMs);
       const length = res.headers['content-length'];
       if (length !== undefined && Number(length) !== size) {
         res.destroy();

@@ -32,6 +32,10 @@ function manifestFor(plat: PlatformArtifactConfig): LiveManifestSummary | undefi
   return props.manifests[`${props.app.id}:${plat.key}`];
 }
 
+function mirrorUrlFor(plat: PlatformArtifactConfig): string | undefined {
+  return manifestFor(plat)?.mirrorUrl ?? plat.mirrorUrl;
+}
+
 async function copySha(key: PlatformKey, sha?: string) {
   if (!sha) return;
   try {
@@ -95,14 +99,29 @@ async function copySha(key: PlatformKey, sha?: string) {
 
           <p v-if="manifestFor(plat)?.notes" class="notes-text">{{ manifestFor(plat)?.notes }}</p>
 
-          <a
-            class="btn btn-primary dl-btn"
-            :href="plat.downloadUrl"
-            download
-            @click="emit('download', plat)"
-          >
-            免费下载最新版
-          </a>
+          <div class="dl-actions">
+            <a
+              class="btn btn-primary dl-btn"
+              :href="plat.downloadUrl"
+              download
+              @click="emit('download', plat)"
+            >
+              {{ mirrorUrlFor(plat) ? '免费下载最新版（国内直连）' : '免费下载最新版' }}
+            </a>
+            <a
+              v-if="mirrorUrlFor(plat)"
+              class="btn btn-mirror dl-btn"
+              :href="mirrorUrlFor(plat)"
+              target="_blank"
+              rel="noopener noreferrer"
+              @click="emit('download', plat)"
+            >
+              ⚡ {{ plat.mirrorLabel ?? 'GitHub 极速下载（有外网推荐）' }}
+            </a>
+            <p v-if="mirrorUrlFor(plat)" class="mirror-hint">
+              国内用户推荐上方直连（免翻墙保底）；若有外网环境强烈建议点 GitHub 极速下载（约 10~20 秒下完）。客户端内更新会自动优选 GitHub 并在 8 秒内无缝回退。
+            </p>
+          </div>
         </div>
       </div>
     </section>
@@ -277,10 +296,29 @@ async function copySha(key: PlatformKey, sha?: string) {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.dl-btn {
+.dl-actions {
   margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dl-btn {
   width: 100%;
   font-size: 14px;
+}
+.btn-mirror {
+  background: rgba(52, 211, 153, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.38);
+  color: #6ee7b7;
+  font-weight: 600;
+}
+.btn-mirror:hover {
+  background: rgba(52, 211, 153, 0.24);
+}
+.mirror-hint {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
 }
 .guide-panel {
   background: var(--bg-card);

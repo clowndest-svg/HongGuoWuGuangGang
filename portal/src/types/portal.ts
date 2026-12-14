@@ -12,6 +12,10 @@ export interface PlatformArtifactConfig {
   deviceSupport: string;
   /** 服务器最新包直链（始终硬链接到当前最新版，绝不留存旧包） */
   downloadUrl: string;
+  /** 可选外部高速镜像直链（例如 GitHub Releases） */
+  mirrorUrl?: string;
+  /** 高速镜像按钮展示文案 */
+  mirrorLabel?: string;
   /** 服务器签名更新清单地址，实时读取最新版本号、大小、更新说明与 SHA-256 */
   manifestUrl?: string;
   /** 当清单请求失败时的兜底版本号 */
@@ -68,5 +72,6 @@ export interface LiveManifestSummary {
   sizeBytes?: number;
   sha256?: string;
   notes?: string;
+  mirrorUrl?: string;
   liveLoaded: boolean;
 }

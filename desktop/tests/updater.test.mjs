@@ -106,14 +106,14 @@ console.log('[OK] Desktop updater RSA-2048 signature, tamper, expiry, and anti-r
 test('发布版本与锁文件一致', () => {
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url)));
   const lock = JSON.parse(fs.readFileSync(new URL('../package-lock.json', import.meta.url)));
-  assert.equal(CURRENT_VERSION_CODE, 10008);
-  assert.equal(CURRENT_VERSION_NAME, '1.0.8');
+  assert.equal(CURRENT_VERSION_CODE, 10009);
+  assert.equal(CURRENT_VERSION_NAME, '1.0.9');
   for (const version of [pkg.version, lock.version, lock.packages[''].version]) assert.equal(version, CURRENT_VERSION_NAME);
 });
 
 test('HTTPS 失败自动切换 IP 备用线路、损坏缓存重下且哈希不符立刻拒绝并清理', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-update-'));
-  const name = 'hongguotv-desktop-1.0.8-win64.exe';
+  const name = 'hongguotv-desktop-1.0.9-win64.exe';
   const target = path.join(dir, name);
   const data = Buffer.from('fixture');
   const update = { installer: { name, size: data.length, sha256: crypto.createHash('sha256').update(data).digest('hex') } };
@@ -166,4 +166,96 @@ test('HTTPS 失败自动切换 IP 备用线路、损坏缓存重下且哈希不�
   assert.equal(httpsCalls, 4);
   assert.equal(httpCalls, 1);
   assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('优先走 GitHub Releases 302 白名单镜像、镜像超时失败回退自有服务器，非白名单地址与跳转被严格拒绝', async t => {
+  const name = 'hongguotv-desktop-1.0.9-win64.exe';
+  const goodMirror = `https://github.com/clowndest-svg/HongGuoWuGuangGang/releases/download/desktop-v1.0.9/${name}`;
+  const data = Buffer.from('github-mirror-installer-fixture');
+  const sha = crypto.createHash('sha256').update(data).digest('hex');
+
+  const signedWithMirrors = buildSignedManifest({
+    payload: {
+      versionCode: 10009,
+      versionName: '1.0.9',
+      tag: 'desktop-v1.0.9',
+      notes: 'mirror test',
+      installer: { name, size: data.length, sha256: sha, mirrors: [goodMirror] },
+    },
+  });
+  const parsed = parseAndVerifyDesktopManifest(signedWithMirrors, {
+    publicKeyPem: publicKey,
+    minVersionCode: 10009,
+  });
+  assert.deepEqual(parsed.installer.mirrors, [goodMirror]);
+
+  assert.throws(
+    () => parseAndVerifyDesktopManifest(buildSignedManifest({
+      payload: {
+        versionCode: 10009,
+        versionName: '1.0.9',
+        tag: 'desktop-v1.0.9',
+        notes: 'bad mirror',
+        installer: { name, size: data.length, sha256: sha, mirrors: [`https://evil.example/${name}`] },
+      },
+    }), { publicKeyPem: publicKey, minVersionCode: 10009 }),
+    /白名单/,
+  );
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-mirror-'));
+  const target = path.join(dir, name);
+  t.after(() => {
+    for (const file of [target, target + '.part']) fs.rmSync(file, { force: true });
+    fs.rmdirSync(dir);
+  });
+
+  let mode = 'github-ok';
+  const visited = [];
+  t.mock.method(https, 'get', (rawUrl, _opts, receive) => {
+    visited.push(String(rawUrl));
+    const urlStr = String(rawUrl);
+    if (urlStr.startsWith('https://github.com/')) {
+      if (mode === 'github-timeout-fallback') {
+        const req = new EventEmitter();
+        queueMicrotask(() => req.emit('error', Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })));
+        return req;
+      }
+      const location = mode === 'evil-redirect'
+        ? `https://evil.example/${name}`
+        : mode === 'downgrade-redirect'
+          ? `http://objects.githubusercontent.com/${name}`
+          : `https://objects.githubusercontent.com/release-asset/${name}`;
+      const res = new EventEmitter();
+      Object.assign(res, { statusCode: 302, headers: { location }, destroy() {} });
+      queueMicrotask(() => receive(res));
+      return new EventEmitter();
+    }
+    const res = Readable.from((async function* () { yield data; })());
+    Object.assign(res, { statusCode: 200, headers: { 'content-length': String(data.length) }, complete: true });
+    queueMicrotask(() => receive(res));
+    return new EventEmitter();
+  });
+
+  // 1. GitHub Releases 302 到 objects.githubusercontent.com 成功下载
+  assert.equal(await downloadDesktopInstaller(parsed, dir, () => {}), target);
+  assert.deepEqual(visited, [goodMirror, `https://objects.githubusercontent.com/release-asset/${name}`]);
+
+  // 2. GitHub 镜像超时代替后 8s 自动回退至自有服务器
+  fs.unlinkSync(target);
+  visited.length = 0;
+  mode = 'github-timeout-fallback';
+  assert.equal(await downloadDesktopInstaller(parsed, dir, () => {}), target);
+  assert.deepEqual(visited, [goodMirror, `https://scientificexploration.art/hongguotv/desktop/${name}`]);
+
+  // 3. 重定向到非白名单域名或 HTTPS->HTTP 降级时直接安全阻断（Fail-Closed）
+  fs.unlinkSync(target);
+  visited.length = 0;
+  mode = 'evil-redirect';
+  await assert.rejects(downloadDesktopInstaller(parsed, dir, () => {}), /白名单/);
+  assert.deepEqual(visited, [goodMirror]);
+
+  visited.length = 0;
+  mode = 'downgrade-redirect';
+  await assert.rejects(downloadDesktopInstaller(parsed, dir, () => {}), /降级跳转/);
+  assert.deepEqual(visited, [goodMirror]);
 });

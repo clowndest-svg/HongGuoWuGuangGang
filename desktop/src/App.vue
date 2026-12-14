@@ -761,7 +761,7 @@ import type { AudioBoostLevel, CasLevel } from './composables/useWebGlCas';
 
 type NavKey = 'feed' | 'theater' | 'ranking' | 'favorites' | 'history' | 'reservations' | 'extras' | 'relay' | 'profile';
 
-const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.8';
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.9';
 const nav = ref<NavKey>('feed');
 const navItems: Array<{ id: NavKey; glyph: string; label: string }> = [
   { id: 'feed', glyph: '▶', label: '随心看' },
