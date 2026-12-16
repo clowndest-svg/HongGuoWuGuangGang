@@ -58,9 +58,17 @@ class XiaomiTvUpgradeSuiteTest {
     @Test fun refreshedDetailBypassesWarmResult() {
         var count = 0
         val http = OkHttpClient.Builder().addInterceptor { chain ->
-            val html = """<script>window._ROUTER_DATA = {"loaderData":{"detail_page":{"seriesDetail":{"vid_list":["${++count}"]}}}};</script>"""
-            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
-                .body(html.toResponseBody()).build()
+            val req = chain.request()
+            val body = when (req.url.encodedPath) {
+                "/reading/bookapi/multi-detail/v1/" ->
+                    """{"code":0,"data":[{"book_id":"99","book_name":"刷新测试","chapter_number":1}]}"""
+                "/reading/bookapi/directory/all_items/v/" ->
+                    """{"code":0,"message":"SUCCESS","data":{"item_data_list":[{"item_id":"${++count}"}]}}"""
+                else ->
+                    """<script>window._ROUTER_DATA = {"loaderData":{"detail_page":{"seriesDetail":{"vid_list":["99"]}}}};</script>"""
+            }
+            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toResponseBody()).build()
         }.build()
         val repo = ContentRepository(http)
         repo.warmDetail("99")

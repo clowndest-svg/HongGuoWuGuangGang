@@ -248,6 +248,10 @@ class FeedStartupCacheTest {
                     } else {
                         val json =
                             when (req.url.encodedPath) {
+                                "/reading/bookapi/multi-detail/v1/" ->
+                                    """{"code":0,"data":[{"book_id":"101","book_name":"缓存作品","chapter_number":2}]}"""
+                                "/reading/bookapi/directory/all_items/v/" ->
+                                    """{"code":0,"message":"SUCCESS","data":{"item_data_list":[{"item_id":"10101"},{"item_id":"10102"}]}}"""
                                 "/detail" ->
                                     """<script>_ROUTER_DATA={"loaderData":{"detail_page":{"seriesDetail":{"series_id":"101","series_title":"缓存作品","vid_list":["10101","10102"]}}}};</script>"""
                                 "/novel/player/video_model/v1/" ->
@@ -278,10 +282,9 @@ class FeedStartupCacheTest {
                     backend.close()
                 }
             }
-            assertEquals(1, paths.count { it == "/detail" })
+            assertEquals(1, paths.count { it == "/reading/bookapi/directory/all_items/v/" })
             assertEquals(2, paths.count { it == "/novel/player/video_model/v1/" })
             assertEquals(listOf("bytes=0-262143", "bytes=0-262143"), ranges)
-            assertEquals(5, paths.size)
         } finally {
             controller.pause().stop().destroy()
         }
@@ -334,6 +337,10 @@ class FeedStartupCacheTest {
                     } else {
                         val json =
                             when (req.url.encodedPath) {
+                                "/reading/bookapi/multi-detail/v1/" ->
+                                    """{"code":0,"data":[{"book_id":"101","book_name":"缓存作品","chapter_number":2}]}"""
+                                "/reading/bookapi/directory/all_items/v/" ->
+                                    """{"code":0,"message":"SUCCESS","data":{"item_data_list":[{"item_id":"10101"},{"item_id":"10102"}]}}"""
                                 "/detail" ->
                                     """<script>_ROUTER_DATA={"loaderData":{"detail_page":{"seriesDetail":{"series_id":"101","series_title":"缓存作品","vid_list":["10101","10102"]}}}};</script>"""
                                 "/novel/player/video_model/v1/" ->
@@ -364,7 +371,7 @@ class FeedStartupCacheTest {
                     backend.close()
                 }
             }
-            assertEquals(1, paths.count { it == "/detail" })
+            assertEquals(1, paths.count { it == "/reading/bookapi/directory/all_items/v/" })
             assertEquals(2, paths.count { it == "/novel/player/video_model/v1/" })
             assertEquals(listOf("bytes=0-262143", "bytes=0-262143"), ranges)
             assertEquals("10101", cache.load("guest", "recommend")!!.trialHints["101"]!!.episodeId)
@@ -382,6 +389,10 @@ class FeedStartupCacheTest {
             val request = chain.request()
             paths += request.url.encodedPath
             val body = when (request.url.encodedPath) {
+                "/reading/bookapi/multi-detail/v1/" ->
+                    """{"code":0,"data":[{"book_id":"101","book_name":"缓存作品","chapter_number":2}]}"""
+                "/reading/bookapi/directory/all_items/v/" ->
+                    """{"code":0,"message":"SUCCESS","data":{"item_data_list":[{"item_id":"10101"},{"item_id":"10102"}]}}"""
                 "/detail" ->
                     """<script>_ROUTER_DATA={"loaderData":{"detail_page":{"seriesDetail":{"series_id":"101","series_title":"缓存作品","vid_list":["10101","10102"]}}}};</script>"""
                 else -> ""
@@ -395,13 +406,13 @@ class FeedStartupCacheTest {
                 repeat(3) {
                     assertThrows(EmptyPlaybackResponseException::class.java) { backend.trial(series) }
                 }
-                assertEquals(1, paths.count { it == "/detail" })
+                assertEquals(1, paths.count { it == "/reading/bookapi/directory/all_items/v/" })
                 assertEquals(6, paths.count { it == "/novel/player/video_model/v1/" })
                 assertEquals(9, paths.count { it.contains("/video_tab/") })
 
                 org.robolectric.shadows.ShadowLooper.idleMainLooper(20, java.util.concurrent.TimeUnit.SECONDS)
                 assertThrows(EmptyPlaybackResponseException::class.java) { backend.trial(series) }
-                assertEquals(2, paths.count { it == "/detail" })
+                assertEquals(2, paths.count { it == "/reading/bookapi/directory/all_items/v/" })
             }
         } finally {
             controller.pause().stop().destroy()

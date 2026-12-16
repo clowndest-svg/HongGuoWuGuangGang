@@ -23,20 +23,48 @@ class PublicComments(http: OkHttpClient) {
 
     fun read(series: String, episode: String): JSONObject {
         require(series.matches(Regex("[0-9]{6,30}")) && episode.matches(Regex("[0-9]{6,30}")))
-        val player = page("https://hongguoduanju.com/player/$series/$episode")
-        val cached =
-            synchronized(details) {
-                details[series]?.takeIf { System.currentTimeMillis() - it.first < 30000 }?.second
-            }
-        val detail =
-            cached
-                ?: page("https://hongguoduanju.com/detail?series_id=$series").also {
-                    synchronized(details) {
-                        details[series] = System.currentTimeMillis() to it
-                        while (details.size > 16) details.remove(details.keys.first())
+        return try {
+            val player = page("https://hongguoduanju.com/player/$series/$episode")
+            val cached =
+                synchronized(details) {
+                    details[series]?.takeIf { System.currentTimeMillis() - it.first < 30000 }?.second
+                }
+            val detail = cached ?: runCatching {
+                page("https://hongguoduanju.com/detail?series_id=$series").also { html ->
+                    if (!ContentRepository.isWebChallengeHtml(html)) {
+                        synchronized(details) {
+                            details[series] = System.currentTimeMillis() to html
+                            while (details.size > 16) details.remove(details.keys.first())
+                        }
                     }
                 }
-        return parse(player, series, episode, detail)
+            }.getOrNull()?.takeUnless { ContentRepository.isWebChallengeHtml(it) }
+            parse(player, series, episode, detail)
+        } catch (error: Exception) {
+            RequestScope.ensureActive()
+            if (error !is IOException && error !is RuntimeException) throw error
+            fallbackFromAppComments(series, episode)
+        }
+    }
+
+    private fun fallbackFromAppComments(series: String, episode: String): JSONObject {
+        val empty = JSONObject()
+            .put("seriesID", series)
+            .put("episodeID", episode)
+            .put("reviews", JSONObject().put("total", 0).put("items", JSONArray()))
+            .put("comments", JSONObject().put("total", 0).put("items", JSONArray()))
+            .put("rating", 0.0)
+            .put("ratingCount", 0)
+            .put("sourceURL", "https://hongguoduanju.com/player/$series/$episode")
+            .put("limited", true)
+        val appResult = try {
+            AppCommentPages().read(series, episode, "")
+        } catch (e: Exception) {
+            RequestScope.ensureActive()
+            return empty
+        }
+        val comments = appResult.optJSONObject("comments") ?: return empty
+        return empty.put("comments", comments)
     }
 
     private fun page(url: String): String {

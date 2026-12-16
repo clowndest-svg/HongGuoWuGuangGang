@@ -3053,7 +3053,15 @@ class MainActivity : Activity() {
         message(body, "正在加载剧集…")
         work(
             { repository.detail(series.id, fresh = bookmark != null) },
-            { result ->
+            { rawResult ->
+                val mergedSeries = rawResult.series.copy(
+                    title = rawResult.series.title.ifBlank { series.title },
+                    cover = rawResult.series.cover.ifBlank { series.cover },
+                    description = rawResult.series.description.ifBlank { series.description },
+                    badge = rawResult.series.badge.ifBlank { series.badge },
+                    tags = rawResult.series.tags.ifBlank { series.tags },
+                )
+                val result = rawResult.copy(series = mergedSeries)
                 detail = result
                 library.observeFavorite(
                     series.id,

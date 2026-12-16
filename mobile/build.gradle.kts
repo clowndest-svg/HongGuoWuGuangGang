@@ -22,8 +22,8 @@ android {
         manifestPlaceholders["appLabel"] = "红果短剧"
         minSdk = 23
         targetSdk = 36
-        versionCode = System.getenv("HONGGUOTV_MOBILE_VERSION_CODE")?.toInt() ?: 11
-        versionName = System.getenv("HONGGUOTV_MOBILE_VERSION_NAME") ?: "1.0.10"
+        versionCode = System.getenv("HONGGUOTV_MOBILE_VERSION_CODE")?.toInt() ?: 12
+        versionName = System.getenv("HONGGUOTV_MOBILE_VERSION_NAME") ?: "1.0.11"
     }
     splits {
         abi {

@@ -176,6 +176,9 @@ class ContentHttpException(val statusCode: Int) : IOException("内容请求失�
 private class PlaybackModelRejectedException(val code: Int) : IOException("播放接口暂不可用（错误码 $code）")
 class PlaybackServiceBackoffException : IOException("播放服务繁忙，请稍后重试")
 
+class WebChallengeException(message: String = "网页端触发访问校验，请切换官方接口通道") :
+    IOException(message)
+
 class SearchSessionExpiredException : IOException("搜索结果已过期，请从第 1 页重新搜索")
 
 /** `detail` 仅携带路径代号、HTTP/字节数/协议与注册结果，不含地址与凭据。 */
@@ -248,6 +251,7 @@ constructor(
     private val searchCursors = linkedMapOf<Triple<ContentType, String, Int>, SearchCursor>()
     private val appSearchRoutes = linkedSetOf<Pair<ContentType?, String>>()
     @Volatile private var websiteSearchBlockedUntil = 0L
+    @Volatile private var websiteDetailBlockedUntil = 0L
     private var searchSigner: Pair<PlaybackDeviceSession.Profile, Signer>? = null
     // Search uses the registered anonymous identity, never cookies from an account client.
     private val searchHttp by lazy { http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build() }
@@ -534,21 +538,44 @@ constructor(
         return RankSnapshot(board, rows.distinctBy { it.id }, meta.copy(positions = positions))
     }
 
+    private fun isWebBlocked(error: IOException): Boolean =
+        error is WebChallengeException || error.message == "页面没有内容数据"
+
+    private val webFallbackCursors = linkedMapOf<Pair<String, Int>, DiscoveryCursor>()
+
+    private fun appFallbackCatalog(selection: DiscoverySelection, cacheKey: String, page: Int): CatalogPage {
+        val cursor = if (page <= 1) null else synchronized(webFallbackCursors) { webFallbackCursors[cacheKey to page] }
+        if (page > 1 && cursor == null) return CatalogPage(emptyList(), false)
+        val result = filteredDiscovery(selection, cursor, fresh = page == 1)
+        result.next?.let { nextCursor ->
+            synchronized(webFallbackCursors) {
+                webFallbackCursors[cacheKey to (page + 1)] = nextCursor
+                while (webFallbackCursors.size > 100) webFallbackCursors.remove(webFallbackCursors.keys.first())
+            }
+        }
+        return CatalogPage(result.items, result.next != null && page < 100)
+    }
+
     fun home(page: Int = 1, type: ContentType = ContentType.SHORT): CatalogPage {
         require(page in 1..100)
         if (type == ContentType.COMIC) return comicRanking(page)
-        val data = router("$site/category?tab=1&sort_type=1" + if (page > 1) "&page=$page" else "")
-        val section =
-            data.optJSONObject("category_page")
-                ?: data.optJSONObject("category_$")
-                ?: throw IOException("首页数据结构已变化")
-        val rows =
-            section.optJSONArray("recommendList")
-                ?: section.optJSONObject("categoryData")?.optJSONArray("recommendList")
-                ?: throw IOException("首页数据暂不可用")
-        val items = valid(rows.objects().map(::card))
-        val lastPage = section.optJSONObject("pagination")?.optInt("totalPages", 100) ?: 100
-        return CatalogPage(items, items.isNotEmpty() && page < minOf(lastPage, 100))
+        try {
+            val data = router("$site/category?tab=1&sort_type=1" + if (page > 1) "&page=$page" else "")
+            val section =
+                data.optJSONObject("category_page")
+                    ?: data.optJSONObject("category_$")
+                    ?: throw IOException("首页数据结构已变化")
+            val rows =
+                section.optJSONArray("recommendList")
+                    ?: section.optJSONObject("categoryData")?.optJSONArray("recommendList")
+                    ?: throw IOException("首页数据暂不可用")
+            val items = valid(rows.objects().map(::card))
+            val lastPage = section.optJSONObject("pagination")?.optInt("totalPages", 100) ?: 100
+            return CatalogPage(items, items.isNotEmpty() && page < minOf(lastPage, 100))
+        } catch (error: IOException) {
+            if (!isWebBlocked(error)) throw error
+            return appFallbackCatalog(DiscoverySelection(), "home", page)
+        }
     }
 
     @JvmOverloads
@@ -587,16 +614,26 @@ constructor(
             page in 1..100 && (topic.isEmpty() || topic.matches(Regex("[a-z0-9]+(?:-[a-z0-9]+)*")))
         )
         val path = "/category/${category.route}" + if (topic.isBlank()) "" else "/$topic"
-        val data = router("$site$path?page=$page")
-        val section =
-            data.optJSONObject("category_$")
-                ?: data.optJSONObject("category_page")
-                ?: throw IOException("分类找剧数据已变化")
-        val info = DiscoveryParser.info(section, category, topic, page)
-        val rows = section.optJSONArray("recommendList") ?: throw IOException("分类剧集列表缺失")
-        val items = valid(rows.objects().map(::card))
-        if (rows.length() > 0 && items.isEmpty()) throw IOException("分类剧集格式已变化")
-        return CatalogPage(items, items.isNotEmpty() && page < info.totalPages, discovery = info)
+        try {
+            val data = router("$site$path?page=$page")
+            val section =
+                data.optJSONObject("category_$")
+                    ?: data.optJSONObject("category_page")
+                    ?: throw IOException("分类找剧数据已变化")
+            val info = DiscoveryParser.info(section, category, topic, page)
+            val rows = section.optJSONArray("recommendList") ?: throw IOException("分类剧集列表缺失")
+            val items = valid(rows.objects().map(::card))
+            if (rows.length() > 0 && items.isEmpty()) throw IOException("分类剧集格式已变化")
+            return CatalogPage(items, items.isNotEmpty() && page < info.totalPages, discovery = info)
+        } catch (error: IOException) {
+            if (!isWebBlocked(error) || topic.isNotBlank()) throw error
+            val selection = when (category) {
+                DramaCategory.COMIC -> DiscoverySelection(mapOf("genre" to "comic_series"))
+                DramaCategory.AI -> DiscoverySelection(mapOf("genre" to "ai_series"))
+                DramaCategory.REAL -> DiscoverySelection()
+            }
+            return appFallbackCatalog(selection, "discover:${category.route}", page)
+        }
     }
 
     // 按内容类型执行关键词搜索；分页状态由对应的搜索实现维护。
@@ -858,19 +895,29 @@ constructor(
     /** Search is a candidate source, never proof of attribution or a complete filmography. */
     fun producerWorks(producer: Producer, page: Int = 1): ProducerPage {
         require(producer.name.isNotBlank() && producer.name.length <= 200 && page in 1..100)
-        val raw = JSONObject(text("$site/api/search/result?query=${Signer.encode(producer.name)}&page=$page"))
-        val rows = raw.optJSONArray("searchList") ?: throw IOException("制作方作品检索暂不可用，请稍后重试")
-        if (raw.has("pageNum") && raw.optInt("pageNum") != page) throw IOException("作品页码不匹配，请重新打开")
-        val candidates = valid(rows.objects().filter {
-            it.optJSONObject("video_data")?.str("genre") in listOf("203", "205")
-        }.map(::card))
-        val verified = Producers.verified(producer, candidates, producerMetadata(candidates.map { it.id }))
-        val more = when {
-            raw.has("hasMore") -> raw.optBoolean("hasMore")
-            raw.optInt("totalPages") > 0 -> page < raw.optInt("totalPages")
-            else -> rows.length() > 0
+        val (candidates, more) = try {
+            val raw = JSONObject(text("$site/api/search/result?query=${Signer.encode(producer.name)}&page=$page"))
+            val rows = raw.optJSONArray("searchList") ?: throw IOException("制作方作品检索暂不可用，请稍后重试")
+            if (raw.has("pageNum") && raw.optInt("pageNum") != page) throw IOException("作品页码不匹配，请重新打开")
+            val parsed = valid(rows.objects().filter {
+                it.optJSONObject("video_data")?.str("genre") in listOf("203", "205")
+            }.map(::card))
+            val hasMore = when {
+                raw.has("hasMore") -> raw.optBoolean("hasMore")
+                raw.optInt("totalPages") > 0 -> page < raw.optInt("totalPages")
+                else -> rows.length() > 0
+            }
+            parsed to (hasMore && page < 100)
+        } catch (error: Exception) {
+            if (error !is IOException && error !is org.json.JSONException) throw error
+            if (error is InterruptedIOException && !isWebBlocked(error)) {
+                RequestScope.ensureActive()
+            }
+            val appPage = appSearch(producer.name, page, ContentType.SHORT)
+            appPage.items to (appPage.hasMore && page < 100)
         }
-        return ProducerPage(verified, more && page < 100)
+        val verified = Producers.verified(producer, candidates, producerMetadata(candidates.map { it.id }))
+        return ProducerPage(verified, more)
     }
 
     private val relatedCache = linkedMapOf<String, List<RelatedWork>>()
@@ -949,44 +996,126 @@ constructor(
             fetchDetail(id, parallelDirectory)
         } else warmDetails.take(id) ?: fetchDetail(id, parallelDirectory)
 
-    private fun fetchDetail(id: String, parallelDirectory: Boolean = false): Detail {
+    /** 通过官方 App 原生 multi-detail/v1/ 获取剧名、封面、简介、标签与集数，避开官网详情页反爬。 */
+    private fun appSeriesMeta(id: String): Series? {
+        val transport = http.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
+            .build()
+        val hosts = listOf(
+            "api5-normal-sinfonlinec.fqnovel.com",
+            "api5-normal-sinfonlinea.fqnovel.com",
+            "api5-normal-sinfonlineb.fqnovel.com",
+        )
+        for (host in hosts) {
+            RequestScope.ensureActive()
+            val signed = signer.sign(
+                "https://$host/reading/bookapi/multi-detail/v1/",
+                VendorConstants.device + mapOf("book_id" to id, "book_type" to "2"),
+            )
+            val body = try {
+                text(signed.url, signed, client = transport)
+            } catch (_: IOException) {
+                RequestScope.ensureActive()
+                continue
+            }
+            if (body.isBlank()) continue
+            val root = runCatching { JSONObject(body) }.getOrNull() ?: continue
+            if (root.optInt("code", -1) != 0) continue
+            val rows = root.optJSONArray("data")?.objects().orEmpty()
+            val row = rows.firstOrNull { it.str("book_id") == id } ?: rows.firstOrNull() ?: continue
+            val title = row.str("book_name").ifEmpty { row.str("original_book_name") }
+            val cover = cleanUrl(
+                row.str("thumb_url")
+                    .ifEmpty { row.str("detail_page_thumb_url") }
+                    .ifEmpty { row.str("expand_thumb_url") },
+            )
+            val description = row.str("abstract")
+            val count = maxOf(
+                0,
+                row.optInt("total_chapter_num", 0),
+                row.optInt("drama_chapter_number", 0),
+                row.optInt("chapter_number", 0),
+                row.optInt("serial_count", 0),
+                row.optInt("final_chapter_number", 0),
+            )
+            val badge = if (count > 0) "全 $count 集" else ""
+            val rawTags = row.str("tags")
+                .ifEmpty { row.str("pure_category_tags") }
+                .ifEmpty { row.str("category") }
+            val tags = rawTags.split(Regex("[,，·/|]+"))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(5)
+                .joinToString(" · ")
+            if (title.isNotBlank() || cover.isNotBlank()) {
+                return Series(id, title, cover, description, badge, tags)
+            }
+        }
+        return null
+    }
+
+    private fun webSeriesDetailObject(id: String): JSONObject =
+        router("$site/detail?series_id=$id")
+            .optJSONObject("detail_page")
+            ?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
+
+    private fun fetchDetail(id: String, @Suppress("UNUSED_PARAMETER") parallelDirectory: Boolean = false): Detail {
         require(id.matches(Regex("[0-9]{1,30}")))
-        val dirFuture = if (parallelDirectory) {
-            ioPool.submit(Callable(RequestScope.fork { directoryEpisodes(id, expectedCount = 0) }))
-        } else null
+        // 主路径改为官方 App 原生接口并发拉取资料与完整分集，摆脱官网 /detail 的 __ac_nonce 拦截。
+        val metaFuture = ioPool.submit(Callable(RequestScope.fork { runCatching { appSeriesMeta(id) }.getOrNull() }))
         try {
-            val o =
-                router("$site/detail?series_id=$id")
-                    .optJSONObject("detail_page")
-                    ?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
-            val expectedCount = EpisodeDirectory.expectedCount(o)
-            // Since 2026-11-27 the website can expose only three obfuscated preview IDs.
-            // Keep its metadata, but obtain the complete ordered directory from the App API.
-            val webEpisodes = EpisodeDirectory.fromWeb(o)
-            val episodes = if (webEpisodes != null) {
-                dirFuture?.cancel(true)
-                webEpisodes
-            } else if (dirFuture != null) {
-                val list = try {
-                    dirFuture.get()
-                } catch (e: ExecutionException) {
-                    val cause = e.cause
-                    if (cause is IOException) throw cause
-                    if (cause is RuntimeException) throw cause
-                    throw IOException("完整分集暂不可用，请稍后重试", cause ?: e)
-                } catch (e: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    throw InterruptedIOException("请求已取消")
-                }
-                if (list.size < expectedCount) throw IOException("完整分集数据缺失或异常")
-                list
-            } else {
-                directoryEpisodes(id, expectedCount)
+            val episodes = directoryEpisodes(id, expectedCount = 0)
+            val appMeta = try {
+                metaFuture.get(6, TimeUnit.SECONDS)
+            } catch (e: ExecutionException) {
+                if (e.cause is InterruptedIOException) throw (e.cause as InterruptedIOException)
+                null
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw InterruptedIOException("请求已取消")
+            } catch (_: Exception) {
+                metaFuture.cancel(true)
+                null
             }
             RequestScope.ensureActive()
-            return Detail(card(o).copy(id = id), episodes)
+            val resolvedMeta = appMeta ?: if (clock() >= websiteDetailBlockedUntil) {
+                try {
+                    card(webSeriesDetailObject(id)).copy(id = id)
+                } catch (e: WebChallengeException) {
+                    websiteDetailBlockedUntil = clock() + TimeUnit.MINUTES.toMillis(30)
+                    null
+                } catch (_: IOException) {
+                    RequestScope.ensureActive()
+                    null
+                }
+            } else null
+            val finalSeries = (resolvedMeta ?: Series(id, title = "")).let { base ->
+                if (base.badge.isBlank()) base.copy(badge = "全 ${episodes.size} 集") else base
+            }
+            return Detail(finalSeries, episodes)
+        } catch (directoryFailure: IOException) {
+            metaFuture.cancel(true)
+            if (directoryFailure is EpisodeDirectoryUnavailableException) throw directoryFailure
+            RequestScope.ensureActive()
+            if (clock() < websiteDetailBlockedUntil) throw directoryFailure
+            return try {
+                val o = webSeriesDetailObject(id)
+                val webEpisodes = EpisodeDirectory.fromWeb(o) ?: throw directoryFailure
+                Detail(card(o).copy(id = id), webEpisodes)
+            } catch (webError: WebChallengeException) {
+                websiteDetailBlockedUntil = clock() + TimeUnit.MINUTES.toMillis(30)
+                directoryFailure.addSuppressed(webError)
+                throw directoryFailure
+            } catch (webError: IOException) {
+                RequestScope.ensureActive()
+                if (webError !== directoryFailure) directoryFailure.addSuppressed(webError)
+                throw directoryFailure
+            }
         } finally {
-            if (dirFuture != null && !dirFuture.isDone) dirFuture.cancel(true)
+            if (!metaFuture.isDone) metaFuture.cancel(true)
         }
     }
 
@@ -2006,9 +2135,15 @@ constructor(
             Thread(r, "hg-core-io").apply { isDaemon = true }
         }
         @Volatile var deviceStore: PlayerDeviceStore? = null
+        internal fun isWebChallengeHtml(html: String): Boolean =
+            html.contains("_\$jsvmprt") || html.contains("__ac_nonce")
+
         fun extractRouter(html: String): JSONObject {
             val marker = html.indexOf("_ROUTER_DATA")
-            if (marker < 0) throw IOException("页面没有内容数据")
+            if (marker < 0) {
+                if (isWebChallengeHtml(html)) throw WebChallengeException()
+                throw IOException("页面没有内容数据")
+            }
             val first = html.indexOf('{', marker)
             if (first < 0) throw IOException("页面数据格式错误")
             var depth = 0

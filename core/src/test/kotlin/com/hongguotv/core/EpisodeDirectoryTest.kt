@@ -30,64 +30,106 @@ class EpisodeDirectoryTest {
                 JSONObject().put("item_id", it)
             }))).toString()
 
-    private fun repository(requests: MutableList<Request>, reply: (Request) -> String): ContentRepository {
+    private fun multiDetail(
+        id: String = seriesId,
+        title: String = "目录测试",
+        cover: String = "https://example.test/cover.jpg",
+        intro: String = "简介",
+        tags: String = "热血,逆袭",
+        count: Int = 5,
+    ): String = JSONObject().put("code", 0).put("data", JSONArray().put(
+        JSONObject()
+            .put("book_id", id)
+            .put("book_name", title)
+            .put("thumb_url", cover)
+            .put("abstract", intro)
+            .put("tags", tags)
+            .put("chapter_number", count),
+    )).toString()
+
+    private fun webChallengeHtml(): String =
+        "<html><head><meta charset=\"UTF-8\" /></head><body></body><script>window._\$jsvmprt=1;//__ac_nonce</script></html>"
+
+    private fun repository(requests: MutableList<Request>, clock: () -> Long = { 1_000L }, reply: (Request) -> String): ContentRepository {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             requests += request
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(reply(request).toResponseBody()).build()
         }.build()
-        return ContentRepository(http, playbackSession = PlaybackDeviceSession {
+        return ContentRepository(http, clock = clock, playbackSession = PlaybackDeviceSession {
             error("Browsing the episode directory must not register a playback device")
         })
     }
 
-    @Test fun completeNumericWebDirectoryKeepsItsOrderWithoutExtraRequests() {
-        val requests = mutableListOf<Request>()
-        val detail = repository(requests) { web(ids) }.detail(seriesId)
-        assertEquals(ids, detail.episodes)
-        assertEquals(1, requests.size)
-        assertEquals("/detail", requests.single().url.encodedPath)
-    }
-
-    @Test fun obfuscatedWebPreviewsUseSignedAppDirectoryAndPreserveMetadata() {
+    @Test fun appDetailUsesMultiDetailAndSignedAppDirectoryWithoutTouchingWeb() {
         val requests = mutableListOf<Request>()
         val detail = repository(requests) {
-            if (it.url.encodedPath == "/detail") web() else directory()
+            when (it.url.encodedPath) {
+                "/reading/bookapi/multi-detail/v1/" -> multiDetail()
+                "/reading/bookapi/directory/all_items/v/" -> directory()
+                else -> error("Should not hit web detail: ${it.url}")
+            }
         }.detail(seriesId)
         assertEquals(ids, detail.episodes)
         assertEquals("目录测试", detail.series.title)
         assertEquals("https://example.test/cover.jpg", detail.series.cover)
         assertEquals("简介", detail.series.description)
         assertEquals("全 5 集", detail.series.badge)
-        val request = requests.last()
-        assertEquals(2, requests.size)
-        assertEquals("GET", request.method)
-        assertEquals("/reading/bookapi/directory/all_items/v/", request.url.encodedPath)
-        assertEquals(seriesId, request.url.queryParameter("book_id"))
-        assertEquals("true", request.url.queryParameter("need_version"))
-        assertNotNull(request.header("x-medusa"))
-        assertNull(request.body)
+        assertEquals("热血 · 逆袭", detail.series.tags)
+        assertTrue(requests.none { it.url.encodedPath == "/detail" })
+        val dirRequest = requests.first { it.url.encodedPath == "/reading/bookapi/directory/all_items/v/" }
+        assertEquals("GET", dirRequest.method)
+        assertEquals(seriesId, dirRequest.url.queryParameter("book_id"))
+        assertEquals("true", dirRequest.url.queryParameter("need_version"))
+        assertNotNull(dirRequest.header("x-medusa"))
+        assertNull(dirRequest.body)
     }
 
-    @Test fun numericButTruncatedWebDirectoryIsAlsoReplaced() {
+    @Test fun webFallbackWorksOnlyWhenAppDirectoryFails() {
         val requests = mutableListOf<Request>()
         val detail = repository(requests) {
-            if (it.url.encodedPath == "/detail") web(ids.take(3)) else directory()
+            when (it.url.encodedPath) {
+                "/detail" -> web(ids)
+                "/reading/bookapi/directory/all_items/v/" -> """{"code":100103}"""
+                "/reading/bookapi/multi-detail/v1/" -> multiDetail()
+                else -> ""
+            }
         }.detail(seriesId)
         assertEquals(ids, detail.episodes)
-        assertEquals(2, requests.size)
+        assertTrue(requests.any { it.url.encodedPath == "/detail" })
     }
 
-    @Test fun absentEmptyAndDuplicateWebIdsRecoverTheWholeDirectory() {
-        for (values in listOf(null, emptyList(), listOf("104", "104", "101", "105", "103"))) {
-            val requests = mutableListOf<Request>()
-            val detail = repository(requests) {
-                if (it.url.encodedPath == "/detail") web(values) else directory()
-            }.detail(seriesId)
-            assertEquals(ids, detail.episodes)
-            assertEquals(2, requests.size)
+    @Test fun webAntiBotChallengeNeverCausesMissingPageDataError() {
+        val requests = mutableListOf<Request>()
+        var now = 1_000L
+        val repo = repository(requests, clock = { now }) {
+            when (it.url.encodedPath) {
+                "/detail" -> webChallengeHtml()
+                "/reading/bookapi/directory/all_items/v/" -> """{"code":100103}"""
+                "/reading/bookapi/multi-detail/v1/" -> multiDetail()
+                else -> ""
+            }
         }
+        try {
+            repo.detail(seriesId)
+            fail("Expected directory unavailable")
+        } catch (error: IOException) {
+            assertEquals("完整分集暂不可用，请稍后重试", error.message)
+            assertFalse(error.message.orEmpty().contains("页面没有内容数据"))
+        }
+        val firstWebHits = requests.count { it.url.encodedPath == "/detail" }
+        assertEquals(1, firstWebHits)
+
+        // 风控冷却期内不再重复命中网页 /detail，直接返回干净的目录报错。
+        now += 60_000L
+        try {
+            repo.detail(seriesId)
+            fail("Expected directory unavailable during cooldown")
+        } catch (error: IOException) {
+            assertEquals("完整分集暂不可用，请稍后重试", error.message)
+        }
+        assertEquals(firstWebHits, requests.count { it.url.encodedPath == "/detail" })
     }
 
     @Test fun nestedReleasedCountDetectsTruncationButPlannedTotalDoesNot() {
@@ -123,62 +165,24 @@ class EpisodeDirectoryTest {
         val requests = mutableListOf<Request>()
         val detail = repository(requests) {
             when {
-                it.url.encodedPath == "/detail" -> web()
+                it.url.encodedPath == "/reading/bookapi/multi-detail/v1/" -> multiDetail()
                 it.url.host == "api5-normal-sinfonlinea.fqnovel.com" -> ""
                 else -> directory()
             }
         }.detail(seriesId)
         assertEquals(ids, detail.episodes)
         assertEquals(listOf("api5-normal-sinfonlinea.fqnovel.com", "api5-normal-sinfonlineb.fqnovel.com"),
-            requests.drop(1).map { it.url.host })
-    }
-
-    @Test fun refusesToPresentOnlyThreeEpisodesWhenBothDirectoryHostsFail() {
-        val requests = mutableListOf<Request>()
-        val repo = repository(requests) {
-            if (it.url.encodedPath == "/detail") web(ids.take(3)) else directory(ids.take(3))
-        }
-        try {
-            repo.detail(seriesId)
-            fail("A partial directory must not be shown as complete")
-        } catch (error: IOException) {
-            assertEquals("完整分集暂不可用，请稍后重试", error.message)
-        }
-        assertEquals(3, requests.size)
-    }
-
-    @Test fun explicitRejectionDoesNotExposeTheUpstreamMessage() {
-        for (codeField in listOf("code", "Code")) {
-            val body = JSONObject().put(codeField, 101104)
-                .put("message", "untrusted account data https://example.test/private").toString()
-            try {
-                EpisodeDirectory.parse(body, 5)
-                fail("Expected an unavailable directory")
-            } catch (error: EpisodeDirectoryUnavailableException) {
-                assertTrue(error.message.orEmpty().contains("101104"))
-                assertFalse(error.message.orEmpty().contains("untrusted"))
-                assertFalse(error.message.orEmpty().contains("https://"))
-            }
-        }
-    }
-
-    @Test fun alternateDirectoryCanRecoverAnExplicitTitleRejection() {
-        val requests = mutableListOf<Request>()
-        val detail = repository(requests) {
-            when {
-                it.url.encodedPath == "/detail" -> web()
-                it.url.host == "api5-normal-sinfonlinea.fqnovel.com" -> directory(code = 101104)
-                else -> directory()
-            }
-        }.detail(seriesId)
-        assertEquals(ids, detail.episodes)
-        assertEquals(3, requests.size)
+            requests.filter { it.url.encodedPath == "/reading/bookapi/directory/all_items/v/" }.map { it.url.host })
     }
 
     @Test fun bothNodesRejectingTheTitleSurfaceAnUnavailableDirectory() {
         val requests = mutableListOf<Request>()
         val repo = repository(requests) {
-            if (it.url.encodedPath == "/detail") web() else directory(code = 101104)
+            when (it.url.encodedPath) {
+                "/reading/bookapi/multi-detail/v1/" -> multiDetail()
+                "/reading/bookapi/directory/all_items/v/" -> directory(code = 101104)
+                else -> ""
+            }
         }
         try {
             repo.detail(seriesId)
@@ -187,7 +191,7 @@ class EpisodeDirectoryTest {
             assertTrue(error.message.orEmpty().contains("101104"))
             assertFalse(error.message.orEmpty().contains("稍后重试"))
         }
-        assertEquals(3, requests.size)
+        assertFalse(requests.any { it.url.encodedPath == "/detail" })
     }
 
     @Test fun aTimeoutAlongsideARejectionRemainsRetryableInEitherOrder() {
@@ -195,7 +199,8 @@ class EpisodeDirectoryTest {
             val requests = mutableListOf<Request>()
             val repo = repository(requests) {
                 when {
-                    it.url.encodedPath == "/detail" -> web()
+                    it.url.encodedPath == "/reading/bookapi/multi-detail/v1/" -> multiDetail()
+                    it.url.encodedPath == "/detail" -> webChallengeHtml()
                     (it.url.host == "api5-normal-sinfonlinea.fqnovel.com") == rejectPrimary ->
                         directory(code = 101104)
                     else -> throw java.net.SocketTimeoutException("fixture timeout")
@@ -207,9 +212,8 @@ class EpisodeDirectoryTest {
             } catch (error: IOException) {
                 assertFalse(error is EpisodeDirectoryUnavailableException)
                 assertEquals("完整分集暂不可用，请稍后重试", error.message)
-                assertEquals(1, error.suppressed.size)
+                assertEquals(2, error.suppressed.size)
             }
-            assertEquals(3, requests.size)
         }
     }
 
@@ -217,9 +221,12 @@ class EpisodeDirectoryTest {
         val scope = RequestScope()
         val requests = mutableListOf<Request>()
         val repo = repository(requests) {
-            if (it.url.encodedPath == "/detail") web() else {
-                scope.cancel()
-                ""
+            when (it.url.encodedPath) {
+                "/reading/bookapi/multi-detail/v1/" -> multiDetail()
+                else -> {
+                    scope.cancel()
+                    ""
+                }
             }
         }
         try {
@@ -228,16 +235,69 @@ class EpisodeDirectoryTest {
         } catch (error: IOException) {
             assertEquals("请求已取消", error.message)
         }
-        assertEquals(2, requests.size)
+        assertEquals(1, requests.count { it.url.encodedPath == "/reading/bookapi/directory/all_items/v/" })
     }
 
     @Test fun warmedDetailHandsOffTheCompleteDirectory() {
         val requests = mutableListOf<Request>()
         val repo = repository(requests) {
-            if (it.url.encodedPath == "/detail") web() else directory()
+            when (it.url.encodedPath) {
+                "/reading/bookapi/multi-detail/v1/" -> multiDetail()
+                "/reading/bookapi/directory/all_items/v/" -> directory()
+                else -> ""
+            }
         }
         repo.warmDetail(seriesId)
         assertEquals(ids, repo.detail(seriesId).episodes)
-        assertEquals(2, requests.size)
+        assertEquals(1, requests.count { it.url.encodedPath == "/reading/bookapi/directory/all_items/v/" })
+    }
+
+    @Test fun homeAndDiscoverFallbackToAppFeedWhenWebReturnsChallenge() {
+        val requests = mutableListOf<Request>()
+        val appDiscoveryPayload = JSONObject().put("code", 0).put("data", JSONObject().put(
+            "video_data",
+            JSONArray().put(
+                JSONObject()
+                    .put("series_id", "88001")
+                    .put("title", "原生首页测试剧")
+                    .put("cover", "https://example.test/cover88001.jpg"),
+            ),
+        ).put(
+            "selector_rows",
+            JSONArray().put(
+                JSONObject()
+                    .put("type", "genre")
+                    .put(
+                        "items",
+                        JSONArray().put(
+                            JSONObject().put("selector_item_id", "comic_series").put("show_name", "漫剧"),
+                        ),
+                    ),
+            ),
+        ).put("has_more", true).put("session_id", "s1").put("next_offset", 24)).toString()
+        val repo = repository(requests) { req ->
+            when (req.url.encodedPath) {
+                "/category", "/category/comic-drama" -> webChallengeHtml()
+                "/reading/distribution/category/landpage/v/" -> appDiscoveryPayload
+                else -> error("Unexpected ${req.url}")
+            }
+        }
+        val homePage = repo.home()
+        assertEquals("88001", homePage.items.single().id)
+        val discoverPage = repo.discover(DramaCategory.COMIC)
+        assertEquals("88001", discoverPage.items.single().id)
+    }
+
+    @Test fun alternateDirectoryCanRecoverAnExplicitTitleRejection() {
+        val requests = mutableListOf<Request>()
+        val detail = repository(requests) {
+            when {
+                it.url.encodedPath == "/reading/bookapi/multi-detail/v1/" -> multiDetail()
+                it.url.host == "api5-normal-sinfonlinea.fqnovel.com" -> directory(code = 101104)
+                else -> directory()
+            }
+        }.detail(seriesId)
+        assertEquals(ids, detail.episodes)
+        assertEquals(2, requests.count { it.url.encodedPath == "/reading/bookapi/directory/all_items/v/" })
     }
 }

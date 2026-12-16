@@ -719,6 +719,21 @@ class DesktopBridgeTest {
                     response.code(206).header("Content-Range", "bytes 0-${mp4.lastIndex}/${mp4.size}")
                         .body(mp4.toResponseBody())
                 }
+                request.url.encodedPath == "/reading/bookapi/multi-detail/v1/" -> {
+                    val data = org.json.JSONArray().put(
+                        JSONObject()
+                            .put("book_id", "999001").put("book_name", "缓存测试剧")
+                            .put("thumb_url", "https://p3-reading-sign.fqnovelpic.com/a.jpg")
+                            .put("abstract", "简介").put("chapter_number", 2),
+                    )
+                    response.body(JSONObject().put("code", 0).put("data", data).toString().toResponseBody())
+                }
+                request.url.encodedPath == "/reading/bookapi/directory/all_items/v/" -> {
+                    detailHits.incrementAndGet()
+                    val list = org.json.JSONArray(listOf("111", "222").map { JSONObject().put("item_id", it) })
+                    response.body(JSONObject().put("code", 0).put("message", "SUCCESS")
+                        .put("data", JSONObject().put("item_data_list", list)).toString().toResponseBody())
+                }
                 request.url.encodedPath == "/detail" -> {
                     detailHits.incrementAndGet()
                     val detailJson = JSONObject()

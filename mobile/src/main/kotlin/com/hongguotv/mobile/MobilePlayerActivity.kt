@@ -1241,7 +1241,16 @@ class MobilePlayerActivity : Activity() {
                         if (requestedEpisodeId == null && canPlay) finishPlayback(MobileFailure.UNSUPPORTED)
                         return@post
                     }
-                    applyDirectory(loadedDetail)
+                    val merged = loadedDetail.copy(
+                        series = loadedDetail.series.copy(
+                            title = loadedDetail.series.title.ifBlank { series.title },
+                            cover = loadedDetail.series.cover.ifBlank { series.cover },
+                            description = loadedDetail.series.description.ifBlank { series.description },
+                            badge = loadedDetail.series.badge.ifBlank { series.badge },
+                            tags = loadedDetail.series.tags.ifBlank { series.tags },
+                        ),
+                    )
+                    applyDirectory(merged)
                 }
             }.onFailure {
                 main.post {
