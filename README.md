@@ -13,8 +13,8 @@
 
 | 平台 | 最新版本 (`versionCode`) | 安装包体积 | SHA-256 校验值 | HTTPS 下载直链 |
 | :--- | :--- | :--- | :--- | :--- |
-| **全品牌电视 TV 版**<br>（小米/红米/华为/荣耀/海信/TCL/创维/索尼/安卓盒子） | `v0.16.46` (`67`)<br>`com.hongguotv.xiaomi` | `3,700,456 B`<br>（约 3.53 MB） | `a2b34eb97d4e45e99d2f24c4bea5db3f896f5f02a425f6102434fbcf7707589e` | [下载 HongGuoTV-TV.apk](https://scientificexploration.art/hongguotv/HongGuoTV-TV.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/HongGuoTV-TV.apk`） |
-| **安卓手机 / 平板端**<br>（Android 6.0+ 手机、折叠屏与平板） | `v1.0.9` (`10`)<br>`com.hongguotv.mobile` | `3,195,967 B`<br>（约 3.05 MB） | `0ce09c0b6d37059528343cf34dfa22246270bbe5d9a98c7fcf05667fe2bfb585` | [下载 HongGuo-Mobile.apk](https://scientificexploration.art/hongguotv/mobile/HongGuo-Mobile.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/mobile/HongGuo-Mobile.apk`） |
+| **全品牌电视 TV 版**<br>（小米/红米/华为/荣耀/海信/TCL/创维/索尼/安卓盒子） | `v0.16.47` (`68`)<br>`com.hongguotv.xiaomi` | `3,701,915 B`<br>（约 3.53 MB） | `03594eb1bf05320ceeaddfda1732e66ca4cd91214a24d8cb12ff7f1ac837e4b1` | [下载 HongGuoTV-TV.apk](https://scientificexploration.art/hongguotv/HongGuoTV-TV.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/HongGuoTV-TV.apk`） |
+| **安卓手机 / 平板端**<br>（Android 6.0+ 手机、折叠屏与平板） | `v1.0.10` (`11`)<br>`com.hongguotv.mobile` | `3,197,638 B`<br>（约 3.05 MB） | `5a032bbe47a74c4325e8e7e75d9e80193663ce1b0bcb41aacab268bf05ec632c` | [下载 HongGuo-Mobile.apk](https://scientificexploration.art/hongguotv/mobile/HongGuo-Mobile.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/mobile/HongGuo-Mobile.apk`） |
 | **Windows 电脑桌面端**<br>（Win10 / Win11 64 位，免配环境） | `v1.0.9` (`10009`)<br>`com.hongguotv.desktop` | `174,778,679 B`<br>（约 166.68 MB） | `4ce605c7740017f8f6181d950eb74904f41fa4b0fb24b6004558bd1c89238762` | [GitHub 极速下载（有外网推荐）](https://github.com/clowndest-svg/HongGuoWuGuangGang/releases/download/desktop-v1.0.9/hongguotv-desktop-1.0.9-win64.exe)<br>[国内 HTTPS 直连保底](https://scientificexploration.art/hongguotv/desktop/HongGuo-Desktop-Setup.exe)（IP 备用：`http://124.220.54.64/hongguotv/desktop/HongGuo-Desktop-Setup.exe`） |
 
 ### 安装指引
@@ -33,12 +33,13 @@
 
 ### 2. 全品牌电视 TV 版 [`:app`](app/)
 - **全品牌遥控与防熄屏**：兼容小米、华为、海信、TCL、创维、索尼等电视及盒子遥控键码，支持 0%–5% 过扫描边缘保护、5 套界面主题、长辈大字、播放/暂停亮屏保活（30 分钟防烧屏自动释放）及系统电源/主页键直通。
-- **画幅自由与 32 位老电视 1080P 稳播**：支持按剧独立记忆画面铺设（完整 / 等比铺满 / 拉伸铺满 / 锁定 9:16 / 16:9 / 4:3）与 TextureView 防拉伸兼容渲染；硬解路径移除 50ms 实验性前置丢帧并区分多轨 FourCC 校验，彻底消除 `OMX.amlogic` 等芯片 1080P HEVC 卡顿、音画不同轨及黑屏问题；针对 ≤2.5GB 内存设备自动降载多路预读、节流弹幕并开放音频欠载时钟修复。
+- **画幅自由与 1080P/全倍速稳播**：支持按剧独立记忆画面铺设（完整 / 等比铺满 / 拉伸铺满 / 锁定 9:16 / 16:9 / 4:3）与 TextureView 防拉伸兼容渲染；Android 6–10 启用异步 MediaCodec 队列，绕过 Amlogic 等老芯片倍速 `KEY_OPERATING_RATE` 抖动，全路径开启 GOP B 帧智能跳过并放大 AudioTrack PCM 缓冲至 650ms + Sonic 稳态倍速 + 切倍速微重锚冲刷旧缓冲，彻底解决 1080P 与 1.25×~2.0× 倍速卡顿和音画不同轨问题。
 - **画质增强与伴机联动**：1080P 高码率协商、GLSL CAS 自适应锐化、人声清晰增益、手机局域网遥控及电脑伴机 VVC 转码接管、首页新版自动弹窗更新。
 
 ### 3. 安卓手机 / 平板端 [`:mobile`](mobile/)
 - **抖音级竖屏交互 & 视频铺设自由**：随心看与正片播放器采用 `ViewPager2` + `MobileFrameModePlayerView` 丝滑上下滑屏切集/切剧，支持 6 种视频铺设类型（完整画面 / 等比铺满 / 拉伸铺满 / 9:16 / 16:9 / 4:3）按剧记忆或设为全局默认，配合横屏沉浸隐藏状态栏、黑底净化、双击追剧、雪碧图拖动、长按 `2.0×` 倍速及防误触锁屏。
 - **剧场智能排序与极速响应**：搜索结果按系列聚合 + 爆火热度优先 + 第 1 季至第 N 季严格升序排列；无 Cookie 独立并发 Feed 通道、`ViewHolder` 复用、异步片库读取及顶部安全区域（Insets）防遮挡。
+- **1080P 清晰度完整保留与自由切换**：支持前后台预取全程协商 1080P 超清，允许 1088 宏块对齐与 HEVC Level 合理放宽，完整保留本集 1080P/720P/480P 全部可用档位，点击底部清晰度按钮即可直达独立选画质窗口双向切换或即时重拉超清。
 - **播放自愈与投屏**：规范流标识去重 + 4 次有界故障自愈与原子化兼容回退（根治解码异常循环与后台流量消耗），默认禁用未验证 VVC 流，支持一键投屏至局域网电视。
 
 ### 4. Windows 电脑端 [`:desktop-bridge`](desktop-bridge/) + [`desktop/`](desktop/)

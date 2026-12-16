@@ -582,7 +582,24 @@ class MainActivity : Activity() {
 
     private fun applySeriesSpeed() {
         val speed = seriesPlaybackSpeed()
-        player?.setPlaybackSpeed(speed)
+        val p = player
+        val prevSpeed = p?.playbackParameters?.speed ?: 1.0f
+        p?.setPlaybackSpeed(speed)
+        if (
+            p != null &&
+            kotlin.math.abs(prevSpeed - speed) > 0.01f &&
+            (Build.VERSION.SDK_INT <= 29 || playbackSafety.constrained) &&
+            playbackReady &&
+            p.playbackState == Player.STATE_READY &&
+            !playError &&
+            !waitingForFirstFrame &&
+            pendingSeek == null &&
+            p.currentPosition > 500L &&
+            p.totalBufferedDuration >= 800L
+        ) {
+            // 立即冲刷旧倍速残留在 AudioTrack 大缓冲区里的 PCM 与解码队列，切倍速当下即音画同轨。
+            p.seekTo((p.currentPosition - 1L).coerceAtLeast(0L))
+        }
         if (::controls.isInitialized)
             controls.findViewWithTag<TextView>("speed")?.text = "倍速 ${PlaybackSpeed.label(speed)}"
     }
@@ -4272,10 +4289,28 @@ class MainActivity : Activity() {
      */
     private fun playbackDriftListener(p: ExoPlayer): AnalyticsListener {
         val guard = PlaybackSyncGuard(
-            resyncThresholdUs = if (playbackSafety.constrained) 220_000L else 150_000L,
+            resyncThresholdUs = if (playbackSafety.constrained) 140_000L else 120_000L,
+            minFrames = 45,
+            cooldownMs = 12_000L,
         )
         return object : AnalyticsListener {
             private var bufferingStartedAt: Long? = null
+
+            override fun onPlaybackParametersChanged(
+                eventTime: AnalyticsListener.EventTime,
+                playbackParameters: PlaybackParameters,
+            ) {
+                if (player === p) guard.reset()
+            }
+
+            override fun onPositionDiscontinuity(
+                eventTime: AnalyticsListener.EventTime,
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                if (player === p) guard.reset()
+            }
 
             override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
                 if (player !== p) return
@@ -4407,11 +4442,11 @@ class MainActivity : Activity() {
                     DefaultLoadControl.Builder()
                         .setBufferDurationsMs(
                             if (Build.VERSION.SDK_INT <= 22) (if (limitedPreload) 30_000 else 50_000)
-                            else if (limitedPreload) 20_000 else 25_000,
+                            else if (limitedPreload) 25_000 else 30_000,
                             if (Build.VERSION.SDK_INT <= 22) (if (limitedPreload) 40_000 else 60_000)
-                            else if (limitedPreload) 25_000 else 45_000,
-                            1000,
-                            2500,
+                            else if (limitedPreload) 35_000 else 50_000,
+                            if (Build.VERSION.SDK_INT <= 22) 1000 else 1500,
+                            if (Build.VERSION.SDK_INT <= 22) 2500 else 3000,
                         )
                         .setTargetBufferBytes(
                             when {
@@ -4420,11 +4455,12 @@ class MainActivity : Activity() {
                                 else -> 18 * 1024 * 1024
                             }
                         )
+                        .setPrioritizeTimeOverSizeThresholds(true)
                         .build()
                 val diagnostics = PlaybackDiagnostics("player")
                 // 固定当前播放器的解码策略，跨模式时只能重建，不能依赖切集通知的先后。
                 val mode = decoderMode(detail?.episodes?.getOrNull(episodeIndex))
-                val renderers = playbackRenderers(this, diagnostics) { mode }
+                val renderers = playbackRenderers(this, diagnostics, constrained = playbackSafety.constrained) { mode }
                 ExoPlayer.Builder(this, renderers)
                     .setLoadControl(load)
                     .setReleaseTimeoutMs(500L)
@@ -4461,8 +4497,8 @@ class MainActivity : Activity() {
                     val p = it
                     it.addAnalyticsListener(PlaybackAudioRecovery(
                         p,
-                        enabled = Build.VERSION.SDK_INT <= 22 || playbackSafety.constrained,
-                        minGapMs = if (Build.VERSION.SDK_INT <= 22) 150L else 300L,
+                        enabled = Build.VERSION.SDK_INT <= 29 || playbackSafety.constrained,
+                        minGapMs = if (Build.VERSION.SDK_INT <= 22) 150L else 220L,
                     ) {
                         player === p && foreground && playbackReady && !playError && !waitingForFirstFrame &&
                             pendingSeek == null && pendingEpisodeTarget == null && !playerModalOpen()

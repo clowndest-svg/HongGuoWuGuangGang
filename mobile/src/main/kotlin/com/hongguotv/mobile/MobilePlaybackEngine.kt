@@ -80,10 +80,15 @@ internal class MobileOpenedStream(
     val thumbs: VideoThumbs?,
     val decoderFallbackUsed: Boolean,
     val softwareDecoders: Set<String>,
+    val allTiers: List<Rendition> = tiers,
+    val fullHdUnverified: Boolean = false,
 ) : Closeable {
     /** 复用已经校验的索引，新流不继承旧播放器的网络请求。 */
     fun reopen(http: OkHttpClient): MobileOpenedStream? = video.preparedSource()?.let {
-        MobileOpenedStream(it.open(http), rendition, tiers, track, thumbs, decoderFallbackUsed, softwareDecoders)
+        MobileOpenedStream(
+            it.open(http), rendition, tiers, track, thumbs, decoderFallbackUsed, softwareDecoders,
+            allTiers = allTiers, fullHdUnverified = fullHdUnverified,
+        )
     }
 
     override fun close() = video.close()
@@ -221,6 +226,9 @@ internal class MobileOpenFailure(
     val rejectedTrack: VideoTracks.Track? = null,
 ) : IOException(kind.message)
 
+internal fun mobileMaxCodedEdge(targetQuality: Int): Int =
+    if (targetQuality >= 1080) 1088 else targetQuality
+
 internal object MobileStreamOpener {
     private fun mime(codec: String): String? = when (canonicalVideoCodec(codec)) {
         "avc" -> MediaFormat.MIMETYPE_VIDEO_AVC
@@ -264,6 +272,18 @@ internal object MobileStreamOpener {
         ).distinctBy { stablePlaybackUrl(it.url) }
     }
 
+    /** 整理本集所有设备可解码清晰度（不受当前上限截断），供清晰度切换菜单完整展示。 */
+    fun availablePickerTiers(
+        rows: List<Rendition>,
+        supported: (Rendition) -> Boolean = { isCodecSupported(it.codec, it.width, it.height) },
+    ): List<Rendition> = rows.filter {
+        !it.requiresTrackVerification && supported(it)
+    }.sortedWith(
+        compareByDescending<Rendition> { it.quality }
+            .thenByDescending { it.bitrate }
+            .thenByDescending { canonicalVideoCodec(it.codec) == "avc" }
+    ).distinctBy { stablePlaybackUrl(it.url) }
+
     /** 每次只准备一个候选，失败返回已解析的档位列表，由 Activity 统一扣减预算。 */
     fun open(
         repository: ContentRepository,
@@ -294,9 +314,12 @@ internal object MobileStreamOpener {
         } else repository.streamLadderWithCompatibility(
             id = episodeId, speculative = speculative, acceptable = acceptable,
             allowDecoderFallback = recovery?.compatQueried != true, claimDecoderFallback = claim,
-            preferredQuality = 1080.takeIf { !speculative && targetQuality >= 1080 },
+            // 预取同样请求 1080P（仍受 speculative=true 约束不触发设备注册），防止切下集后丢失 1080P。
+            preferredQuality = 1080.takeIf { targetQuality >= 1080 },
         )
-        val tiers = eligible(source.qualityUpgrades + source.renditions)
+        val combined = source.qualityUpgrades + source.renditions
+        val allTiers = availablePickerTiers(combined, supported)
+        val tiers = eligible(combined)
         val ladder = StreamLadder(tiers, thumbs = source.thumbs, decoderFallbackUsed = source.decoderFallbackUsed)
         val row = tiers.firstOrNull() ?: throw MobileOpenFailure(MobileFailure.UNSUPPORTED, ladder, null)
         RequestScope.ensureActive()
@@ -306,17 +329,21 @@ internal object MobileStreamOpener {
             RequestScope.ensureActive()
             val tracks = video.videoTracks()
             val track = tracks.firstOrNull() ?: throw MobileOpenFailure(MobileFailure.UNSUPPORTED, ladder, row)
+            val edgeLimit = mobileMaxCodedEdge(targetQuality)
             for (sample in tracks) {
                 if (sample.fourcc !in setOf("avc1", "avc3", "hvc1", "hev1") ||
-                    minOf(sample.width, sample.height) !in 1..targetQuality) {
+                    minOf(sample.width, sample.height) !in 1..edgeLimit) {
                     throw MobileOpenFailure(MobileFailure.UNSUPPORTED, ladder, row)
                 }
                 if (sample.playbackKey() in failedTiers || !supports(sample)) {
                     throw MobileOpenFailure(MobileFailure.UNSUPPORTED, ladder, row, sample)
                 }
             }
-            return MobileOpenedStream(video, row, tiers, track, source.thumbs, source.decoderFallbackUsed,
-                softwareDecoders(track))
+            val fullHdUnverified = targetQuality >= 1080 && row.quality in 1 until 1080 && source.fullHdUnverified
+            return MobileOpenedStream(
+                video, row, tiers, track, source.thumbs, source.decoderFallbackUsed,
+                softwareDecoders(track), allTiers = allTiers, fullHdUnverified = fullHdUnverified,
+            )
         } catch (error: Exception) {
             video.close()
             RequestScope.ensureActive()
@@ -383,7 +410,7 @@ internal class MobileEpisodePrefetcher(
         worker.execute {
             val opened = try {
                 job.scope.run {
-                    RequestScope.withDeadline(System.nanoTime() + 2_000_000_000L) {
+                    RequestScope.withDeadline(System.nanoTime() + 4_000_000_000L) {
                         MobileStreamOpener.open(repository, http, episodeId, targetQuality,
                             speculative = true, supports = supports)
                     }
@@ -410,7 +437,12 @@ internal class MobileEpisodePrefetcher(
 
     @Synchronized
     fun takeOpened(episodeId: String, targetQuality: Int): MobileOpenedStream? {
-        val taken = if (current?.id == episodeId && current?.quality == targetQuality && fresh()) ready else null
+        val candidate = ready
+        val matches = candidate != null && current?.id == episodeId && current?.quality == targetQuality && fresh()
+        // 若用户要求 1080P 但预取因预算/网络未能验证 1080P，不复用 720P 预取流，交由前台重新尝试获取 1080P。
+        val staleLowerPreload = targetQuality >= 1080 && candidate != null &&
+            candidate.rendition.quality in 1 until 1080 && candidate.fullHdUnverified
+        val taken = if (matches && !staleLowerPreload) candidate else null
         if (taken != null) ready = null
         cancel()
         return taken
@@ -442,17 +474,16 @@ private fun supportsSoftware(codec: MediaCodecInfo, format: Format): Boolean =
         (codec.capabilities?.videoCapabilities == null ||
             codec.isVideoSizeAndRateSupportedV21(format.width, format.height, format.frameRate.toDouble()))
 
-/** 仅放宽已知虚高的 HEVC Main@L6.2，仍校验实际规格和设备帧率上限。 */
+/** 放宽虚高 HEVC Level 标记，只要硬件解码器功能与尺寸帧率支持 1080P 即放行。 */
 @UnstableApi
 private fun supportsHevcWithoutLevel(codec: MediaCodecInfo, format: Format): Boolean {
     if (!codec.hardwareAccelerated || format.sampleMimeType != MimeTypes.VIDEO_H265 ||
-        minOf(format.width, format.height) !in 1..1080 || maxOf(format.width, format.height) > 2400 ||
-        format.frameRate > 30f) return false
-    val profile = MediaCodecUtil.getCodecProfileAndLevel(format) ?: return false
+        minOf(format.width, format.height) !in 1..1088 || maxOf(format.width, format.height) > 2400 ||
+        format.frameRate > 60f) return false
+    val profile = MediaCodecUtil.getCodecProfileAndLevel(format)
+    if (profile != null && profile.first != CodecProfileLevel.HEVCProfileMain) return false
     val rate = if (format.frameRate > 0) format.frameRate.toDouble() else 30.0
-    return profile.first == CodecProfileLevel.HEVCProfileMain &&
-        profile.second == CodecProfileLevel.HEVCMainTierLevel62 &&
-        codec.isFormatFunctionallySupported(format) &&
+    return codec.isFormatFunctionallySupported(format) &&
         codec.isVideoSizeAndRateSupportedV21(format.width, format.height, rate)
 }
 
@@ -463,7 +494,7 @@ internal fun mobileVideoDecoders(
 ): List<MediaCodecInfo> {
     val mime = format.sampleMimeType
     if ((mime != MimeTypes.VIDEO_H264 && mime != MimeTypes.VIDEO_H265) ||
-        minOf(format.width, format.height) !in 1..targetQuality) return emptyList()
+        minOf(format.width, format.height) !in 1..mobileMaxCodedEdge(targetQuality)) return emptyList()
     val (software, others) = codecs.filter { it.mimeType == mime }.partition { it.softwareOnly }
     val fallback = software.filter { supportsSoftware(it, format) }
     if (softwareOnly) return fallback

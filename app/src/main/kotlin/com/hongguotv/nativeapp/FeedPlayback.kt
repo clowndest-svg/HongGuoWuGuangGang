@@ -482,7 +482,7 @@ internal class Media3TrialPlayback(
                         }
                 },
             )
-            .setRenderersFactory(playbackRenderers(context, diagnostics) {
+            .setRenderersFactory(playbackRenderers(context, diagnostics, constrained = limitedPreloading) {
                 activeMode
             })
             .setLoadControl(
@@ -578,8 +578,8 @@ internal class Media3TrialPlayback(
         player.setHandleAudioBecomingNoisy(true)
         player.addAnalyticsListener(PlaybackAudioRecovery(
             player,
-            enabled = android.os.Build.VERSION.SDK_INT <= 22 || PlaybackSafetyPolicy.from(context).constrained,
-            minGapMs = if (android.os.Build.VERSION.SDK_INT <= 22) 150L else 300L,
+            enabled = android.os.Build.VERSION.SDK_INT <= 29 || PlaybackSafetyPolicy.from(context).constrained,
+            minGapMs = if (android.os.Build.VERSION.SDK_INT <= 22) 150L else 220L,
         ) {
             activeId != null && player.currentMediaItem?.mediaId == activeId
         })
@@ -697,7 +697,17 @@ internal class Media3TrialPlayback(
         )
         observeClip()
         player.prepare()
+        val prevSpeed = player.playbackParameters.speed
         player.setPlaybackSpeed(speed)
+        if (
+            kotlin.math.abs(prevSpeed - speed) > 0.01f &&
+            (android.os.Build.VERSION.SDK_INT <= 29 || limitedPreloading) &&
+            player.playbackState == Player.STATE_READY &&
+            player.currentPosition > 500L &&
+            player.totalBufferedDuration >= 800L
+        ) {
+            player.seekTo((player.currentPosition - 1L).coerceAtLeast(0L))
+        }
         player.playWhenReady = autoplay
     }
 

@@ -148,7 +148,9 @@ class MobilePlayerActivity : Activity() {
     private var nextUpcoming: RelatedWork? = null
     private var relatedCache: List<RelatedWork> = emptyList()
     private var currentTiers: List<Rendition> = emptyList()
+    private var availablePickerTiers: List<Rendition> = emptyList()
     private var activeRendition: Rendition? = null
+    private var currentFullHdUnverified = false
     private var lastDanmakuLoadEp = ""
     private var nextDanmakuMs = 0L
     private var lastDanmakuPosition = 0L
@@ -714,7 +716,7 @@ class MobilePlayerActivity : Activity() {
 
         speedBtn = bottomPillButton(PlaybackSpeed.label(activeSpeed)) { showSpeedPickerDialog() }
         btnRow.addView(speedBtn)
-        qualityChipBtn = bottomPillButton("${runtime.prefs.preferredQuality}P") { showQualityAndEffectsDialog() }
+        qualityChipBtn = bottomPillButton("${runtime.prefs.preferredQuality}P") { showQualityPickerDialog() }
         btnRow.addView(qualityChipBtn)
         frameModeBtn = bottomPillButton(activeFrameMode.shortLabel) { showFrameModeDialog() }
         btnRow.addView(frameModeBtn)
@@ -1332,7 +1334,9 @@ class MobilePlayerActivity : Activity() {
         updatePlayPauseUi(canPlay)
         pendingSelection = id == null
         currentTiers = emptyList()
+        availablePickerTiers = emptyList()
         activeRendition = null
+        currentFullHdUnverified = false
         outroSkippedForEp = false
         if (id != lastDanmakuLoadEp) {
             lastDanmakuLoadEp = ""
@@ -1435,7 +1439,17 @@ class MobilePlayerActivity : Activity() {
         openedStream = stream
         activeRendition = stream.rendition
         currentTiers = stream.tiers
-        qualityBadge.text = MobileStreamOpener.formatRenditionLabel(stream.rendition)
+        availablePickerTiers = stream.allTiers.ifEmpty { stream.tiers }
+        currentFullHdUnverified = stream.fullHdUnverified
+        val badgeText = MobileStreamOpener.formatRenditionLabel(stream.rendition)
+        qualityBadge.text = if (
+            runtime.prefs.preferredQuality >= 1080 &&
+            !stream.fullHdUnverified &&
+            stream.rendition.quality in 1 until 1080 &&
+            availablePickerTiers.none { it.quality >= 1080 }
+        ) {
+            "$badgeText（本集最高）"
+        } else badgeText
         qualityChipBtn.text = if (stream.rendition.quality > 0) "${stream.rendition.quality}P" else "画质"
         if (recovery.attempts == 1) loadingText.text = "正在缓冲首帧画面…"
         val mediaId = "$epId-$ticket"
@@ -1443,7 +1457,8 @@ class MobilePlayerActivity : Activity() {
             val factory = mobilePlaybackSourceFactory { MobileVideoDataSource(stream.video) }
             val item = MediaItem.Builder().setUri(Uri.parse("https://mobile.hongguotv.local/$epId.mp4"))
                 .setMediaId(mediaId).build()
-            val exo = ExoPlayer.Builder(this, mobilePlaybackRenderers(this, softwareOnly, runtime.prefs.preferredQuality))
+            val renderQuality = maxOf(runtime.prefs.preferredQuality, stream.rendition.quality)
+            val exo = ExoPlayer.Builder(this, mobilePlaybackRenderers(this, softwareOnly, renderQuality))
                 .setLoadControl(mobileFastLoadControl()).build()
             player = exo
             exo.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
@@ -1893,15 +1908,66 @@ class MobilePlayerActivity : Activity() {
         )
     }
 
-    private fun showQualityAndEffectsDialog() {
+    private fun showQualityPickerDialog() {
         val opts = mutableListOf<Pair<String, () -> Unit>>()
-        currentTiers.forEach { tier ->
+        val pickerTiers = availablePickerTiers.ifEmpty { currentTiers }
+        pickerTiers.forEach { tier ->
             val currentFlag = if (tier.url == activeRendition?.url) " [当前]" else ""
-            opts += ("切换画质：${MobileStreamOpener.formatRenditionLabel(tier)}$currentFlag" to {
-                val pos = (player?.currentPosition ?: pendingPositionMs).coerceAtLeast(0L)
-                playEpisode(episodeIndex, pos, tier.url)
+            opts += ("${MobileStreamOpener.formatRenditionLabel(tier)}$currentFlag" to {
+                if (tier.url == activeRendition?.url) {
+                    Toast.makeText(this, "当前已是该清晰度", Toast.LENGTH_SHORT).show()
+                } else {
+                    val targetPref = when {
+                        tier.quality > 720 -> 1080
+                        tier.quality > 480 -> 720
+                        tier.quality > 0 -> 480
+                        else -> runtime.prefs.preferredQuality
+                    }
+                    runtime.prefs.preferredQuality = targetPref
+                    prefetcher.cancel()
+                    qualityChipBtn.text = if (tier.quality > 0) "${tier.quality}P" else "画质"
+                    val pos = (player?.currentPosition ?: pendingPositionMs).coerceAtLeast(0L)
+                    playEpisode(episodeIndex, pos, tier.url)
+                }
             })
         }
+        val missing1080 = pickerTiers.none { it.quality >= 1080 }
+        MobilePrefsStore.qualityOptions.forEach { q ->
+            if (q == 1080 && missing1080) {
+                opts += ("优先 1080P 超清（重新获取超清片源）" to {
+                    runtime.prefs.preferredQuality = 1080
+                    prefetcher.cancel()
+                    Toast.makeText(this, "正在切换并尝试获取 1080P 超清…", Toast.LENGTH_SHORT).show()
+                    val pos = (player?.currentPosition ?: pendingPositionMs).coerceAtLeast(0L)
+                    playEpisode(episodeIndex, pos, null)
+                })
+            } else if (pickerTiers.none { it.quality == q } || q != runtime.prefs.preferredQuality) {
+                val prefFlag = if (q == runtime.prefs.preferredQuality) " [当前偏好]" else ""
+                opts += ("默认画质：${q}P$prefFlag" to {
+                    runtime.prefs.preferredQuality = q
+                    prefetcher.cancel()
+                    val pos = (player?.currentPosition ?: pendingPositionMs).coerceAtLeast(0L)
+                    playEpisode(episodeIndex, pos, null)
+                })
+            }
+        }
+        if (opts.isEmpty()) {
+            Toast.makeText(this, "当前暂无可切换的清晰度", Toast.LENGTH_SHORT).show()
+            return
+        }
+        MobileStyle.showDialog(
+            AlertDialog.Builder(this)
+                .setTitle("选择清晰度（当前偏好 ${runtime.prefs.preferredQuality}P）")
+                .setItems(opts.map { it.first }.toTypedArray()) { _, i -> opts[i].second() }
+                .setNegativeButton("关闭", null),
+        )
+    }
+
+    private fun showQualityAndEffectsDialog() {
+        val opts = mutableListOf<Pair<String, () -> Unit>>()
+        val currentQualityLabel = activeRendition?.let(MobileStreamOpener::formatRenditionLabel)
+            ?: "${runtime.prefs.preferredQuality}P"
+        opts += ("清晰度切换：$currentQualityLabel  >" to { showQualityPickerDialog() })
         opts += ("画面铺设：${activeFrameMode.label}" to { showFrameModeDialog() })
         opts += ("CAS 画面锐化：${runtime.prefs.casLevel.label}" to {
             val levels = MobileCasLevel.entries

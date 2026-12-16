@@ -31,4 +31,10 @@ internal class PlaybackSyncGuard(
         if (advise) lastResyncAt = now()
         return Window(average, advise)
     }
+
+    /** 切换倍速或跳转进度后清零未闭合统计窗，避免旧帧漂移污染新倍速。 */
+    fun reset() {
+        offsetUs = 0
+        frames = 0
+    }
 }

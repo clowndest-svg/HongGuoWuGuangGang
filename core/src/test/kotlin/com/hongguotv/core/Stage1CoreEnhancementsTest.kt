@@ -97,6 +97,26 @@ class Stage1CoreEnhancementsTest {
         assertNull(extractThumbs(tabModel))
     }
 
+    @Test fun preferredUpgradeAlsoRetainsDistinctLowerAndAlternateRenditions() {
+        val postModel = """{"video_list":[{"codec_type":"bytevc1","vwidth":720,"vheight":1280,"bitrate":600000,"main_url":"https://cdn.example.org/720-hevc.mp4"}]}"""
+        val tabModel = """{"video_list":[
+            {"codec_type":"h264","vwidth":1080,"vheight":1920,"bitrate":1800000,"main_url":"https://cdn.example.org/1080-avc.mp4"},
+            {"codec_type":"h264","vwidth":720,"vheight":1280,"bitrate":900000,"main_url":"https://cdn.example.org/720-avc.mp4"},
+            {"codec_type":"h264","vwidth":480,"vheight":854,"bitrate":450000,"main_url":"https://cdn.example.org/480-avc.mp4"}
+        ]}"""
+        val http = transport { request ->
+            if (request.method == "POST") """{"code":0,"data":{"video_model":$postModel}}"""
+            else """{"code":0,"data":{"123":{"video_model":$tabModel}}}"""
+        }
+        val session = PlaybackDeviceSession { DeviceRegister.Registered("100", "200") }
+        val ladder = ContentRepository(http, playbackSession = session)
+            .streamLadderWithCompatibility("123", preferredQuality = 1080)
+        assertEquals(listOf(1080), ladder.qualityUpgrades.map { it.quality })
+        assertEquals(listOf(720, 720, 480), ladder.renditions.map { it.quality })
+        assertTrue(ladder.renditions.any { it.url == "https://cdn.example.org/720-avc.mp4" })
+        assertTrue(ladder.renditions.any { it.url == "https://cdn.example.org/480-avc.mp4" })
+    }
+
     @Test fun reservationsPageUsesClampedQueryAndUnreserveUsesGzipPost() {
         val written = mutableListOf<Long>()
         val client = CloudAccountClient(transport { request ->

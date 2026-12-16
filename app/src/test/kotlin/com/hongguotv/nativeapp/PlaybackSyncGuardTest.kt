@@ -53,4 +53,15 @@ class PlaybackSyncGuardTest {
     fun nonPositiveFrameCountIsIgnored() {
         assertNull(guard().offer(400_000, 0, true))
     }
+
+    @Test
+    fun resetClearsAccumulatedOffsetBeforeSpeedOrSeekTransition() {
+        val g = guard(minFrames = 60, cooldownMs = 0)
+        assertNull(g.offer(-9_000_000, 30, true))
+        g.reset()
+        val window = g.offer(0L, 60, true)
+        assertNotNull(window)
+        assertEquals(0L, window!!.averageUs)
+        assertFalse(window.resync)
+    }
 }

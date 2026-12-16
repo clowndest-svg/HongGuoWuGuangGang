@@ -79,9 +79,28 @@ class PlaybackRenderersTest {
         }
     }
 
-    @Test fun lateThresholdOnlyAppliesToSoftwareDecoder() {
-        assertEquals(androidx.media3.common.C.TIME_UNSET, lateThresholdToDropDecoderInputUs(VideoDecoderMode.AUTOMATIC))
-        assertEquals(androidx.media3.common.C.TIME_UNSET, lateThresholdToDropDecoderInputUs(VideoDecoderMode.COMPATIBLE_HARDWARE))
+    @Test fun lateThresholdAppliesPerDecoderAndConstrainedProfile() {
+        assertEquals(200_000L, lateThresholdToDropDecoderInputUs(VideoDecoderMode.AUTOMATIC))
+        assertEquals(200_000L, lateThresholdToDropDecoderInputUs(VideoDecoderMode.COMPATIBLE_HARDWARE))
+        assertEquals(140_000L, lateThresholdToDropDecoderInputUs(VideoDecoderMode.AUTOMATIC, constrained = true))
         assertEquals(50_000L, lateThresholdToDropDecoderInputUs(VideoDecoderMode.SOFTWARE_ONLY))
+        assertEquals(50_000L, lateThresholdToDropDecoderInputUs(VideoDecoderMode.SOFTWARE_ONLY, constrained = true))
+    }
+
+    @Test fun legacyTvAsyncCodecOperatingRateAndPcmBufferPolicies() {
+        assertEquals(false, shouldUseAsyncMediaCodecQueueing(21))
+        assertEquals(false, shouldUseAsyncMediaCodecQueueing(22))
+        assertEquals(true, shouldUseAsyncMediaCodecQueueing(28))
+        assertEquals(true, shouldUseAsyncMediaCodecQueueing(30))
+        assertEquals(false, shouldUseAsyncMediaCodecQueueing(31))
+
+        assertEquals(true, shouldSuppressOperatingRate(28, constrained = false, codecName = "OMX.amlogic.hevc.decoder.awesome"))
+        assertEquals(true, shouldSuppressOperatingRate(28, constrained = true, codecName = "OMX.google.h264.decoder"))
+        assertEquals(false, shouldSuppressOperatingRate(33, constrained = false, codecName = "OMX.amlogic.hevc.decoder.awesome"))
+        assertEquals(false, shouldSuppressOperatingRate(28, constrained = false, codecName = "c2.mtk.hevc.decoder"))
+
+        assertEquals(650_000, audioMinPcmBufferDurationUs(28, constrained = false))
+        assertEquals(650_000, audioMinPcmBufferDurationUs(33, constrained = true))
+        assertEquals(250_000, audioMinPcmBufferDurationUs(33, constrained = false))
     }
 }

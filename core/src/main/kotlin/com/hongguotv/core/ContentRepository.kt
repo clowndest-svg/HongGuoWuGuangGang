@@ -1388,8 +1388,17 @@ constructor(
                     } else {
                         emptyList()
                     }
+                    val existingUrls = ladder.renditions.mapTo(hashSetOf()) { stablePlaybackUrl(it.url) }
+                    val upgradeUrls = (directUpgrades + fallbackAtPreferred).mapTo(hashSetOf()) { stablePlaybackUrl(it.url) }
+                    val extraTiers = direct.filter { row ->
+                        val stable = stablePlaybackUrl(row.url)
+                        row.quality != preferredQuality &&
+                            !row.requiresTrackVerification &&
+                            stable !in existingUrls &&
+                            stable !in upgradeUrls
+                    }
                     StreamLadder(
-                        ladder.renditions,
+                        ladder.renditions + extraTiers,
                         (directUpgrades + fallbackAtPreferred).distinctBy { it.url },
                         thumbs = ladder.thumbs ?: PlaybackModels.parseThumbs(model),
                     )

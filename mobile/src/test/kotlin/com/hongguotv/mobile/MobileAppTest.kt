@@ -1657,4 +1657,119 @@ class MobileAppTest {
         }
         assertEquals(3, lanes.toSet().size)
     }
+
+    @Test
+    fun speculativePrefetchPreserves1080AndAllPickerTiersEvenBelowTarget() {
+        val postModel = JSONObject().put(
+            "video_list",
+            org.json.JSONArray().put(
+                JSONObject()
+                    .put("codec_type", "h264")
+                    .put("definition", "720p")
+                    .put("bitrate", 600_000)
+                    .put("vwidth", 720)
+                    .put("vheight", 1280)
+                    .put("main_url", "https://cdn.example.org/720.mp4"),
+            ),
+        )
+        val tabModel = JSONObject().put(
+            "video_list",
+            org.json.JSONArray()
+                .put(
+                    JSONObject()
+                        .put("codec_type", "h264")
+                        .put("definition", "1080p")
+                        .put("bitrate", 1_600_000)
+                        .put("vwidth", 1080)
+                        .put("vheight", 1920)
+                        .put("main_url", "https://cdn.example.org/1080.mp4"),
+                )
+                .put(
+                    JSONObject()
+                        .put("codec_type", "h264")
+                        .put("definition", "480p")
+                        .put("bitrate", 400_000)
+                        .put("vwidth", 480)
+                        .put("vheight", 854)
+                        .put("main_url", "https://cdn.example.org/480.mp4"),
+                ),
+        )
+        val mp41088 = avcHeader("avc1", 1088, 1920)
+        val mp4720 = avcHeader("avc1", 720, 1280)
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            val response = Response.Builder().request(req).protocol(Protocol.HTTP_1_1).message("OK")
+            when (req.url.host) {
+                "cdn.example.org" -> {
+                    val body = if (req.url.encodedPath == "/1080.mp4") mp41088 else mp4720
+                    response.code(206).header("Content-Range", "bytes 0-${body.lastIndex}/${body.size}")
+                        .body(body.toResponseBody())
+                }
+                else -> {
+                    val body = if (req.method == "POST") {
+                        JSONObject().put("code", 0).put("data", JSONObject().put("video_model", postModel)).toString()
+                    } else {
+                        JSONObject().put("code", 0)
+                            .put("data", JSONObject().put("302", JSONObject().put("video_model", tabModel))).toString()
+                    }
+                    response.code(200).body(body.toResponseBody())
+                }
+            }
+            response.build()
+        }.build()
+        val device = PlaybackDeviceSession { DeviceRegister.Registered("100", "200") }
+        val repo = ContentRepository(http, playbackSession = device)
+        // 先完成一次前台设备登记，再以 speculative=true 验证预取能拿到 1080P 且保留宏块对齐 1088 流。
+        repo.streamLadderWithCompatibility("301")
+        assertEquals(1088, mobileMaxCodedEdge(1080))
+        MobileStreamOpener.open(
+            repo, http, "302", targetQuality = 1080, speculative = true, supports = ::supportsAvc,
+        ).use { opened ->
+            assertEquals(1080, opened.rendition.quality)
+            assertEquals(listOf(1080, 720, 480), opened.allTiers.map { it.quality })
+            assertFalse(opened.fullHdUnverified)
+        }
+        // 即便当前偏好设为 720P，来自统一阶梯的高/低档仍可在清晰度菜单中展示以支持手动向上切换。
+        val customLadder = StreamLadder(
+            listOf(
+                Rendition(720, "h264", 720, 1280, "https://cdn.example.org/720.mp4", null, bitrate = 600_000),
+                Rendition(480, "h264", 480, 854, "https://cdn.example.org/480.mp4", null, bitrate = 400_000),
+            ),
+            qualityUpgrades = listOf(
+                Rendition(1080, "h264", 1080, 1920, "https://cdn.example.org/1080.mp4", null, bitrate = 1_600_000),
+            ),
+        )
+        MobileStreamOpener.open(
+            repo, http, "302", targetQuality = 720, ladderOverride = customLadder, supports = ::supportsAvc,
+        ).use { opened720 ->
+            assertEquals(720, opened720.rendition.quality)
+            assertEquals(listOf(1080, 720, 480), opened720.allTiers.map { it.quality })
+        }
+
+        // 若预取流仅 720P 且 fullHdUnverified=true，则 1080P 目标下不得直接复用。
+        val prefetcher = MobileEpisodePrefetcher(repo, http, ::supportsAvc)
+        try {
+            val staleStream = MobileOpenedStream(
+                com.hongguotv.core.RemoteVideo(
+                    http, com.hongguotv.core.StreamInfo("https://cdn.example.org/720.mp4", null, "720", null),
+                ),
+                Rendition(720, "h264", 720, 1280, "https://cdn.example.org/720.mp4", null),
+                emptyList(),
+                VideoTracks.Track("avc1", 720, 1280),
+                null,
+                false,
+                emptySet(),
+                fullHdUnverified = true,
+            )
+            val jobClass = Class.forName("com.hongguotv.mobile.MobileEpisodePrefetcher\$Job")
+            val jobCtor = jobClass.getDeclaredConstructor(String::class.java, Int::class.javaPrimitiveType, RequestScope::class.java)
+                .apply { isAccessible = true }
+            prefetcher.field("current").set(prefetcher, jobCtor.newInstance("302", 1080, RequestScope()))
+            prefetcher.field("ready").set(prefetcher, staleStream)
+            prefetcher.field("savedAt").setLong(prefetcher, android.os.SystemClock.elapsedRealtime())
+            assertNull(prefetcher.takeOpened("302", 1080))
+        } finally {
+            prefetcher.cancelAndClear()
+        }
+    }
 }

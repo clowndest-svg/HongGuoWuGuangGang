@@ -15,19 +15,16 @@ import com.hongguotv.core.PlaybackDiagnosticException
 import com.hongguotv.core.RemoteVideo
 import java.io.IOException
 
-/** 仅在软解路径提前分析 GOP 内可丢帧，硬解路径免去 32 位解封装逐帧扫描 H.265 NALU 依赖的 CPU 开销。 */
+/** 全路径开启 MP4 GOP 帧间依赖标记，便于 1080P 与高倍速超载时仅跳过非参考 B 帧而不破坏参考链。 */
 @androidx.media3.common.util.UnstableApi
 internal fun playbackSourceFactory(
     dataSource: DataSource.Factory,
-    softwareOnly: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") softwareOnly: Boolean = false,
 ): ProgressiveMediaSource.Factory {
-    val extractors = DefaultExtractorsFactory()
-    if (softwareOnly) {
-        extractors.setMp4ExtractorFlags(
-            Mp4Extractor.FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES or
-                Mp4Extractor.FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES_H265
-        )
-    }
+    val extractors = DefaultExtractorsFactory().setMp4ExtractorFlags(
+        Mp4Extractor.FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES or
+            Mp4Extractor.FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES_H265
+    )
     return ProgressiveMediaSource.Factory(dataSource, extractors)
 }
 
