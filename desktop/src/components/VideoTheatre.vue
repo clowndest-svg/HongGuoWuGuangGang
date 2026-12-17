@@ -80,7 +80,16 @@
     <div v-if="!locked" class="top-overlay" :class="{ faded: !controlsVisible }">
       <div class="badge-group">
         <span class="title-pill">{{ seriesTitle }} · 第 {{ episodeIndex + 1 }}/{{ totalEpisodes }} 集</span>
-        <span v-if="activeTierLabel" class="quality-pill">{{ activeTierLabel }}</span>
+        <button
+          v-if="activeTierLabel"
+          type="button"
+          class="quality-pill quality-pill-btn"
+          :disabled="opening || !tiers.length"
+          title="点击切换清晰度"
+          @click.stop="toggleQualityMenu"
+        >
+          {{ activeTierLabel }} ▾
+        </button>
         <span class="quality-pill">{{ transcoded ? '转码' : '直出' }} · {{ syncText }}</span>
         <span v-if="speedOverride > 1.01" class="quality-pill">{{ speedOverride }}×</span>
       </div>
@@ -162,6 +171,29 @@
             @click="chooseEpisodeFromDrawer(idx)"
           >
             {{ idx + 1 }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 清晰度切换浮层（窗口与全屏均可直接切换，无需翻找侧栏或设置） -->
+      <div v-if="qualityMenuOpen" class="quality-drawer card" @click.stop>
+        <div class="ep-drawer-head">
+          <span>切换清晰度（共 {{ tiers.length }} 档）</span>
+          <button type="button" class="win-btn" @click="qualityMenuOpen = false">✕</button>
+        </div>
+        <div v-if="!tiers.length" class="quality-empty">当前片源暂无其他清晰度可选</div>
+        <div v-else class="quality-list">
+          <button
+            v-for="tier in tiers"
+            :key="tier.url"
+            type="button"
+            class="btn quality-opt-btn"
+            :class="{ 'btn-primary': tier.url === activeTierUrl }"
+            :disabled="opening"
+            @click="chooseQualityTier(tier)"
+          >
+            <span>{{ tier.label }}{{ tier.requiresTranscode ? ' · 兼容转码' : '' }}</span>
+            <span v-if="tier.url === activeTierUrl" class="quality-cur-tag">当前 ✓</span>
           </button>
         </div>
       </div>
@@ -283,6 +315,16 @@
           <button v-if="cues.length" class="btn" @click="subtitleVisible = !subtitleVisible">{{ subtitleVisible ? '隐藏字幕' : '显示字幕' }}</button>
           <button class="btn" @click="cycleSpeed">倍速 {{ activeSpeed }}×</button>
           <button
+            v-if="tiers.length"
+            class="btn"
+            :class="{ 'btn-primary': qualityMenuOpen }"
+            :disabled="opening"
+            title="直接切换当前视频清晰度"
+            @click.stop="toggleQualityMenu"
+          >
+            {{ opening ? '切换中…' : shortQualityLabel }}
+          </button>
+          <button
             class="btn"
             :class="{ 'btn-primary': danmakuMenuOpen }"
             title="调整弹幕开关、字号、速度与清晰样式"
@@ -331,7 +373,7 @@ const preferences = {
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { bridgeApi, BridgeError, clampOffset, completedPlayback, danmakuIndex } from '../api/bridge';
-import type { DanmakuItem, VideoThumbsInfo, OpenedPlaySession } from '../api/bridge';
+import type { DanmakuItem, VideoThumbsInfo, OpenedPlaySession, RenditionTier } from '../api/bridge';
 import { AudioBoostLevel, CasLevel, VideoEffectPipeline } from '../composables/useWebGlCas';
 import { renderBracketEmojis } from '../utils/emoji';
 import {
@@ -359,6 +401,9 @@ const props = defineProps<{
   transcoded: boolean;
   durationMs: number;
   activeTierLabel: string;
+  activeTierUrl: string;
+  tiers: RenditionTier[];
+  opening?: boolean;
   thumbs: VideoThumbsInfo | null;
   danmaku: DanmakuItem[];
   danmakuEnabled: boolean;
@@ -381,6 +426,7 @@ const emit = defineEmits<{
   (e: 'prevEpisode'): void;
   (e: 'nextEpisode'): void;
   (e: 'selectEpisode', index: number): void;
+  (e: 'selectTier', tier: RenditionTier): void;
   (e: 'update:casLevel', v: CasLevel): void;
   (e: 'update:audioLevel', v: AudioBoostLevel): void;
   (e: 'update:danmakuEnabled', v: boolean): void;
@@ -443,12 +489,12 @@ let lockHintTimer = 0;
 
 function scheduleControlsHide(delayMs = 3200) {
   clearTimeout(controlsHideTimer);
-  if (props.locked || !isPlaying.value || isBuffering.value || videoErrorText.value || episodeDrawerOpen.value || danmakuMenuOpen.value || props.blocked) {
+  if (props.locked || !isPlaying.value || isBuffering.value || videoErrorText.value || episodeDrawerOpen.value || danmakuMenuOpen.value || qualityMenuOpen.value || props.blocked) {
     controlsVisible.value = true;
     return;
   }
   controlsHideTimer = window.setTimeout(() => {
-    if (isPlaying.value && !isBuffering.value && !videoErrorText.value && !episodeDrawerOpen.value && !danmakuMenuOpen.value && !props.locked) {
+    if (isPlaying.value && !isBuffering.value && !videoErrorText.value && !episodeDrawerOpen.value && !danmakuMenuOpen.value && !qualityMenuOpen.value && !props.locked) {
       controlsVisible.value = false;
     }
   }, delayMs);
@@ -481,6 +527,7 @@ function toggleLock() {
   if (next) {
     episodeDrawerOpen.value = false;
     danmakuMenuOpen.value = false;
+    qualityMenuOpen.value = false;
     hoverPreview.visible = false;
     releaseBoost();
     bumpLockHud(false);
@@ -497,6 +544,7 @@ watch(() => props.locked, (isLocked) => {
   if (isLocked) {
     episodeDrawerOpen.value = false;
     danmakuMenuOpen.value = false;
+    qualityMenuOpen.value = false;
     hoverPreview.visible = false;
     releaseBoost();
     bumpLockHud(false);
@@ -529,6 +577,7 @@ const visibleDrawerIndices = computed(() => {
 function toggleEpisodeDrawer() {
   if (props.locked) return;
   danmakuMenuOpen.value = false;
+  qualityMenuOpen.value = false;
   episodeDrawerOpen.value = !episodeDrawerOpen.value;
   if (episodeDrawerOpen.value) {
     drawerPage.value = Math.max(0, Math.floor(props.episodeIndex / DRAWER_PAGE_SIZE));
@@ -540,9 +589,29 @@ function toggleEpisodeDrawer() {
 function toggleDanmakuMenu() {
   if (props.locked) return;
   episodeDrawerOpen.value = false;
+  qualityMenuOpen.value = false;
   danmakuMenuOpen.value = !danmakuMenuOpen.value;
   if (danmakuMenuOpen.value) wakeControls(true);
   else scheduleControlsHide(3200);
+}
+const qualityMenuOpen = ref(false);
+const shortQualityLabel = computed(() => {
+  const m = (props.activeTierLabel || '').match(/\d{3,4}P/i);
+  return m ? m[0].toUpperCase() : '画质';
+});
+function toggleQualityMenu() {
+  if (props.locked || props.opening || !props.tiers.length) return;
+  episodeDrawerOpen.value = false;
+  danmakuMenuOpen.value = false;
+  qualityMenuOpen.value = !qualityMenuOpen.value;
+  if (qualityMenuOpen.value) wakeControls(true);
+  else scheduleControlsHide(3200);
+}
+function chooseQualityTier(tier: RenditionTier) {
+  qualityMenuOpen.value = false;
+  scheduleControlsHide(3200);
+  if (tier.url === props.activeTierUrl || props.opening) return;
+  emit('selectTier', tier);
 }
 function chooseEpisodeFromDrawer(idx: number) {
   episodeDrawerOpen.value = false;
@@ -1009,9 +1078,10 @@ function surfaceClick() {
     bumpLockHud(true);
     return;
   }
-  if (episodeDrawerOpen.value || danmakuMenuOpen.value) {
+  if (episodeDrawerOpen.value || danmakuMenuOpen.value || qualityMenuOpen.value) {
     episodeDrawerOpen.value = false;
     danmakuMenuOpen.value = false;
+    qualityMenuOpen.value = false;
     scheduleControlsHide(3200);
     return;
   }
@@ -1030,11 +1100,11 @@ function surfaceDoubleClick() {
 
 function interactive(ev: Event) {
   return props.blocked || (ev.target instanceof Element &&
-    !!ev.target.closest('input,button,select,textarea,a,label,[contenteditable],[role=dialog],.episode-drawer,.danmaku-drawer'));
+    !!ev.target.closest('input,button,select,textarea,a,label,[contenteditable],[role=dialog],.episode-drawer,.danmaku-drawer,.quality-drawer'));
 }
 
 function onWheel(ev: WheelEvent) {
-  if (props.locked || episodeDrawerOpen.value || danmakuMenuOpen.value) return;
+  if (props.locked || episodeDrawerOpen.value || danmakuMenuOpen.value || qualityMenuOpen.value) return;
   const now = performance.now();
   if (interactive(ev) || now - lastWheel < 700) return;
   if (now - wheelAt > 180) wheelDelta = 0;
@@ -1077,9 +1147,10 @@ function onKeyDown(ev: KeyboardEvent) {
     return;
   }
   if (props.locked) return;
-  if (ev.code === 'Escape' && (episodeDrawerOpen.value || danmakuMenuOpen.value)) {
+  if (ev.code === 'Escape' && (episodeDrawerOpen.value || danmakuMenuOpen.value || qualityMenuOpen.value)) {
     episodeDrawerOpen.value = false;
     danmakuMenuOpen.value = false;
+    qualityMenuOpen.value = false;
     scheduleControlsHide(3200);
     ev.preventDefault();
     return;
@@ -1333,7 +1404,8 @@ onBeforeUnmount(() => {
   backdrop-filter: blur(12px);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
 }
-.danmaku-drawer {
+.danmaku-drawer,
+.quality-drawer {
   position: absolute;
   right: 16px;
   bottom: 74px;
@@ -1346,6 +1418,43 @@ onBeforeUnmount(() => {
   background: rgba(20, 23, 32, 0.96);
   backdrop-filter: blur(12px);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+}
+.quality-drawer {
+  width: min(320px, calc(100% - 32px));
+  max-height: min(300px, 60vh);
+}
+.quality-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+}
+.quality-opt-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  font-size: 12px;
+}
+.quality-cur-tag {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.quality-empty {
+  font-size: 12px;
+  color: var(--text-sub);
+  padding: 6px 0;
+}
+.quality-pill-btn {
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.quality-pill-btn:hover:not(:disabled) {
+  background: rgba(255, 79, 51, 0.38);
+  border-color: rgba(255, 110, 82, 0.75);
 }
 .dm-setting-row {
   display: flex;

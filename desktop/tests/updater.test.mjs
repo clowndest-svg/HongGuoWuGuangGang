@@ -106,8 +106,8 @@ console.log('[OK] Desktop updater RSA-2048 signature, tamper, expiry, and anti-r
 test('发布版本与锁文件一致', () => {
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url)));
   const lock = JSON.parse(fs.readFileSync(new URL('../package-lock.json', import.meta.url)));
-  assert.equal(CURRENT_VERSION_CODE, 10011);
-  assert.equal(CURRENT_VERSION_NAME, '1.0.11');
+  assert.equal(CURRENT_VERSION_CODE, 10012);
+  assert.equal(CURRENT_VERSION_NAME, '1.0.12');
   for (const version of [pkg.version, lock.version, lock.packages[''].version]) assert.equal(version, CURRENT_VERSION_NAME);
 });
 

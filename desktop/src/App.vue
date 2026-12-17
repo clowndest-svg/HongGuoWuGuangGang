@@ -99,6 +99,9 @@
                 :transcoded="playSession.transcoded"
                 :duration-ms="playSession.durationMs ?? 0"
                 :active-tier-label="playSession.activeTier.label"
+                :active-tier-url="playSession.activeTier.url"
+                :tiers="playSession.tiers"
+                :opening="opening"
                 :thumbs="playSession.thumbs"
                 :danmaku="danmakuItems"
                 :danmaku-enabled="danmakuEnabled"
@@ -120,6 +123,7 @@
                 @prev-episode="playEpisode(episodeIndex - 1)"
                 @next-episode="playEpisode(episodeIndex + 1)"
                 @select-episode="playEpisode($event)"
+                @select-tier="switchQualityTier($event)"
                 @toggle-fullscreen="togglePlayerFullscreen"
                 @update:danmaku-enabled="danmakuEnabled = $event"
                 @update:cas-level="casLevel = $event"
@@ -872,6 +876,7 @@ const danmakuEnabled = ref(true);
 const casLevel = ref<CasLevel>('off');
 const audioLevel = ref<AudioBoostLevel>('off');
 const allowDirectHevc = ref(detectDirectHevcSupport());
+const preferredMaxQuality = ref(1080);
 let fallbackAttemptedEpKey = '';
 let seriesRequestSeq = 0;
 let playRequestSeq = 0;
@@ -1345,7 +1350,7 @@ async function playEpisode(idx: number, seekMs = 0, tier?: RenditionTier, force 
   playerLoadingMsg.value = '正在协商第 ' + (idx + 1) + ' 集播放流…';
   const request = {
     episodeId,
-    maxQuality: tier?.quality || 1080,
+    maxQuality: tier?.quality || preferredMaxQuality.value,
     exactUrl: tier?.url,
     codec: tier?.codec,
     bitrate: tier?.bitrate,
@@ -1437,7 +1442,11 @@ function onTheatreRetry(force: boolean, id: string) {
 }
 
 function switchQualityTier(tier: RenditionTier) {
-  if (!opening.value && playSession.value?.tiers.includes(tier)) void playEpisode(episodeIndex.value, lastPosition, tier);
+  if (opening.value || !playSession.value?.tiers.includes(tier)) return;
+  if (tier.url === playSession.value.activeTier?.url) return;
+  if (tier.quality > 0) preferredMaxQuality.value = tier.quality;
+  notifyToast(`正在切换清晰度：${tier.label}…`);
+  void playEpisode(episodeIndex.value, lastPosition, tier);
 }
 
 function onEpisodeEnded(id: string) {

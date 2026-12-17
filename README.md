@@ -15,7 +15,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **全品牌电视 TV 版**<br>（小米/红米/华为/荣耀/海信/TCL/创维/索尼/安卓盒子） | `v0.16.50` (`71`)<br>`com.hongguotv.xiaomi` | `3,715,027 B`<br>（约 3.54 MB） | `14627f9aa80023f586f40273db7067f5092e219e12e22346ea2c8773f1d2028a` | [下载 HongGuoTV-TV.apk](https://scientificexploration.art/hongguotv/HongGuoTV-TV.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/HongGuoTV-TV.apk`） |
 | **安卓手机 / 平板端**<br>（Android 6.0+ 手机、折叠屏与平板） | `v1.0.12` (`13`)<br>`com.hongguotv.mobile` | `3,212,215 B`<br>（约 3.06 MB） | `7bd2e7e86fb42ff116cf3bf5d071366b3ca2c27199e14e854996a825cc0582f2` | [下载 HongGuo-Mobile.apk](https://scientificexploration.art/hongguotv/mobile/HongGuo-Mobile.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/mobile/HongGuo-Mobile.apk`） |
-| **Windows 电脑桌面端**<br>（Win10 / Win11 64 位，免配环境） | `v1.0.11` (`10011`)<br>`com.hongguotv.desktop` | `174,802,137 B`<br>（约 166.70 MB） | `88b51af04d8e3dffd8a2c313b4fdbad1e38d3f3feb05b9ea0558b978aa825a45` | [GitHub 极速下载（有外网推荐）](https://github.com/clowndest-svg/HongGuoWuGuangGang/releases/download/desktop-v1.0.11/hongguotv-desktop-1.0.11-win64.exe)<br>[国内 HTTPS 直连保底](https://scientificexploration.art/hongguotv/desktop/HongGuo-Desktop-Setup.exe)（IP 备用：`http://124.220.54.64/hongguotv/desktop/HongGuo-Desktop-Setup.exe`） |
+| **Windows 电脑桌面端**<br>（Win10 / Win11 64 位，免配环境） | `v1.0.12` (`10012`)<br>`com.hongguotv.desktop` | `174,802,637 B`<br>（约 166.70 MB） | `f20b87750ed199a1999db04f3f42bdef7f0a03622e4d6a20df43a1b6cf4f9b8a` | [GitHub 极速下载（有外网推荐）](https://github.com/clowndest-svg/HongGuoWuGuangGang/releases/download/desktop-v1.0.12/hongguotv-desktop-1.0.12-win64.exe)<br>[国内 HTTPS 直连保底](https://scientificexploration.art/hongguotv/desktop/HongGuo-Desktop-Setup.exe)（IP 备用：`http://124.220.54.64/hongguotv/desktop/HongGuo-Desktop-Setup.exe`） |
 
 ### 安装指引
 - **电视 TV 版**：在电视/盒子系统设置中开启「允许安装未知来源的应用」，使用 U 盘拷贝 `HongGuoTV-TV.apk` 或通过小米电视助手/电视浏览器安装即可；覆盖旧版自动保留账号与追剧记录，后续联网进首页可直接在弹出提示中一键在线升级。
@@ -46,7 +46,7 @@
 
 ### 4. Windows 电脑端 [`:desktop-bridge`](desktop-bridge/) + [`desktop/`](desktop/)
 - **Vue 3 + Electron 暗色桌面影院**：全局搜索联想、随心看/剧场/排行榜/独立「收藏 / 历史 / 预约 / 书签」侧栏导航、云端+本机观看历史合并续播、置顶画中画小窗、系统托盘驻留、全套键盘/滚轮快捷键与长片 2 小时弹幕窗。
-- **HEIC 封面代理 & 播放体验升级**：内置 `/api/cover` 域名白名单代理与 FFmpeg HEIC->JPEG 双层高速缓存彻底解决剧库/收藏封面破图；持久全屏舞台根治自动换集退出全屏，支持控制栏自动隐藏、红果同款右侧/底栏锁屏防误触及全屏可用选集抽屉（支持千集 50 集分组）。
+- **HEIC 封面代理 & 播放器全功能操控**：内置 `/api/cover` 域名白名单代理与 FFmpeg HEIC->JPEG 双层高速缓存彻底解决剧库/收藏封面破图；持久全屏舞台根治自动换集退出全屏，播放器底栏与顶栏支持直接切换清晰度（窗口/全屏一键选 1080P/720P/480P 并跨集记忆）、红果同款锁屏防误触、弹幕就地调参及全屏千集 50 集分组选集抽屉。
 - **1080P HEVC 直出 + VVC 智能避让 + 全链路加速**：核心并行榜单分页与分集目录、TTL 热缓存与启动预热、4 路并行云端同步、下一集流后台预取；同画质优先标准 HEVC/H.264 并在解码异常时自动切换兼容片源（支持按剧自动避让 VVC）。
 - **预约/收藏闭环 & 弹幕评论彩绘表情 & 剧集口碑点评**：修复待上线预约（`reservation:` 前缀）取消校验失败与刷新残留，新预约即时展示并锁定按钮为「✓ 已预约」不可重复点击；右侧评论栏同时展示剧集综合评分、口碑点评与分集热评，弹幕与评论自动渲染 80+ 常见中括号表情；收藏、书签、隐藏操作均具备回读确认与防连点保护。
 - **TV 伴机服务 & GitHub Releases 加速更新**：内置一键局域网 TV 伴机转码服务，设置页支持账号退出登录，更新器优先使用 GitHub Releases 极速镜像并在 8 秒内自动回退国内 HTTPS/IP 备用路线（严格校验 RSA-2048 签名、防回滚版本号与 SHA-256）。

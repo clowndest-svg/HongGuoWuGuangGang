@@ -50,10 +50,10 @@
           "label": "Windows 电脑版",
           "deviceSupport": "Windows 10 / Windows 11 (64 位)，免配 Java / FFmpeg 环境变量",
           "downloadUrl": "/hongguotv/desktop/HongGuo-Desktop-Setup.exe",
-          "mirrorUrl": "https://github.com/clowndest-svg/HongGuoWuGuangGang/releases/download/desktop-v1.0.11/hongguotv-desktop-1.0.11-win64.exe",
+          "mirrorUrl": "https://github.com/clowndest-svg/HongGuoWuGuangGang/releases/download/desktop-v1.0.12/hongguotv-desktop-1.0.12-win64.exe",
           "mirrorLabel": "GitHub 极速下载（有外网推荐）",
           "manifestUrl": "/hongguotv/desktop/manifest.json",
-          "fallbackVersion": "1.0.11",
+          "fallbackVersion": "1.0.12",
           "fallbackSizeText": "约 166.70 MB",
           "installSteps": [
             "1. 有外网环境推荐使用绿色「GitHub 极速下载」（约 10~20 秒下完）；国内未翻墙环境直接点击主按钮「免费下载最新版（国内直连）」保底。",
@@ -61,10 +61,10 @@
             "3. 覆盖升级安装会自动保留您的登录记录与本地设置；客户端内置更新器会自动优选 GitHub 极速镜像并在 8 秒超时或失败后无缝回退至国内服务器。"
           ],
           "features": [
+            "播放器内一键切换清晰度（窗口与全屏均可用）：底部控制栏与顶部清晰度标签均支持直接呼出画质选择浮层，随手切换 1080P/720P/480P 及编码档位并自动记忆跨集延续，无需再翻找右侧栏或设置。",
             "预约全闭环修复 & 按钮状态锁定 & 收藏防回弹：修复待上线预约（reservation: 前缀）取消报错与刷新残留，新预约剧集即时呈现在「新季预约」页且按钮锁定为「✓ 已预约」禁止重复点击；收藏/书签/隐藏均加入云端回读确认与防连点保护。",
             "弹幕与评论区 80+ 彩绘表情渲染 & 剧集口碑点评：右侧评论栏同步展示剧集综合评分、口碑点评与分集热评，弹幕与评论中的 [笑哭]/[捂脸]/[赞]/[爱慕]/[爽]/[偷笑] 等表情全部转为彩色 Emoji 显示。",
-            "剧集详情直连官方 App 接口 + GitHub Releases 极速主通道：全面切换官方 App 签名接口根治官网网页反爬；自动更新与门户优先走 GitHub 极速下载，国内无外网 8 秒无缝回退自有服务器，全程 RSA-2048 签名与 SHA-256 校验。",
-            "全屏高清防碰撞弹幕 + HEIC 封面代理 + 1080P HEVC/VVC 稳播：全屏自动放大字号配描边衬框，支持锁屏防误触、千集分组选集抽屉、短信 Passport 登录与 46521 伴机转码。"
+            "剧集详情直连官方 App 接口 + GitHub Releases 极速主通道：全面切换官方 App 签名接口根治官网网页反爬；自动更新与门户优先走 GitHub 极速下载，国内无外网 8 秒无缝回退自有服务器，全程 RSA-2048 签名与 SHA-256 校验。"
           ]
         },
         {
