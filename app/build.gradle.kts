@@ -28,8 +28,8 @@ android {
         if (!legacyAudio) minSdk = 23
         buildConfigField("boolean", "LEGACY_AUDIO", legacyAudio.toString())
         targetSdk = 36
-        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 69
-        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.16.48"
+        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 71
+        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.16.50"
     }
     // Publish explicit ARM installer choices plus a universal updater fallback.
     splits {

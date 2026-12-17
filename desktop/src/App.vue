@@ -111,6 +111,8 @@
                 :resume="resuming"
                 :key-episode="playSession.episodeId"
                 :next-upcoming-title="nextUpcomingSeason?.series.title ?? null"
+                :next-upcoming-reserved="Boolean(nextUpcomingSeason && isSeriesReserved(nextUpcomingSeason.series.id))"
+                :next-upcoming-busy="Boolean(nextUpcomingSeason && busy.has('reserve:' + normalizeReservationId(nextUpcomingSeason.series.id)))"
                 :is-fullscreen="isFullscreen"
                 v-model:locked="screenLocked"
                 :has-alternative-tier="hasAlternativeTier"
@@ -154,7 +156,11 @@
             :is-favorite="isCurrentFavorite"
             :related="relatedWorks"
             :next-upcoming="nextUpcomingSeason"
+            :reserved-ids="reservedIds"
             :comments="commentsList"
+            :reviews="reviewsList"
+            :series-rating="seriesRating"
+            :series-rating-count="seriesRatingCount"
             :danmaku-enabled="danmakuEnabled"
             :tiers="playSession?.tiers ?? []"
             :active-tier-url="playSession?.activeTier.url ?? ''"
@@ -404,6 +410,7 @@
                 <button
                   v-if="hasLocalHistory(h.series.id)"
                   class="btn"
+                  :disabled="busy.has('history:' + h.series.id)"
                   @click="deleteHistoryItem(h.series.id)"
                 >
                   删除本机
@@ -457,7 +464,13 @@
               </div>
               <div class="row-actions">
                 <button v-if="r.online" class="btn btn-primary" @click="openSeries(r.series, 0, 0)">立即观看</button>
-                <button class="btn" :disabled="busy.has('reserve:' + r.series.id)" @click="cancelReservation(r.series)">取消预约</button>
+                <button
+                  class="btn"
+                  :disabled="busy.has('reserve:' + normalizeReservationId(r.series.id))"
+                  @click="cancelReservation(r)"
+                >
+                  {{ busy.has('reserve:' + normalizeReservationId(r.series.id)) ? '取消中…' : '取消预约' }}
+                </button>
               </div>
             </div>
             <button v-if="reservationsHasMore" class="btn" @click="loadMoreRes">加载更多预约</button>
@@ -479,7 +492,7 @@
               </div>
               <div class="row-actions">
                 <button class="btn btn-primary" @click="openSeries(b.series, b.episodeIndex, b.positionMs)">空降播放</button>
-                <button class="btn" @click="deleteBookmark(b)">删除</button>
+                <button class="btn" :disabled="busy.has('bookmark:' + b.episodeId + '-' + b.createdAt)" @click="deleteBookmark(b)">删除</button>
               </div>
             </div>
           </div>
@@ -490,7 +503,7 @@
           <div v-else class="row-list">
             <div v-for="s in hiddenList" :key="s.id" class="row-card card">
               <div class="row-title">{{ s.title }}</div>
-              <button class="btn" @click="restoreHidden(s.id)">恢复显示</button>
+              <button class="btn" :disabled="busy.has('unhide:' + s.id)" @click="restoreHidden(s.id)">恢复显示</button>
             </div>
           </div>
         </div>
@@ -758,6 +771,7 @@ import {
 import RightInspector from './components/RightInspector.vue';
 import VideoTheatre from './components/VideoTheatre.vue';
 import type { AudioBoostLevel, CasLevel } from './composables/useWebGlCas';
+import { normalizeReservationId } from './utils/emoji';
 
 type NavKey = 'feed' | 'theater' | 'ranking' | 'favorites' | 'history' | 'reservations' | 'extras' | 'relay' | 'profile';
 
@@ -850,6 +864,9 @@ const playerLoadingMsg = ref('');
 const relatedWorks = ref<RelatedWorkItem[]>([]);
 const nextUpcomingSeason = ref<RelatedWorkItem | null>(null);
 const commentsList = ref<CommentItem[]>([]);
+const reviewsList = ref<CommentItem[]>([]);
+const seriesRating = ref(0);
+const seriesRatingCount = ref(0);
 const danmakuItems = ref<DanmakuItem[]>([]);
 const danmakuEnabled = ref(true);
 const casLevel = ref<CasLevel>('off');
@@ -889,6 +906,8 @@ const rankPositions = ref<Record<string, { rank: number | null; heat: string; me
 const cloudFavorites = ref<SeriesItem[]>([]);
 const cloudHistory = ref<HistoryRecord[]>([]);
 const cloudReservations = ref<CloudReservationItem[]>([]);
+const optimisticReservations = reactive(new Map<string, CloudReservationItem>());
+const recentUnreservedUntil = new Map<string, number>();
 const reservationsHasMore = ref(false);
 const localFavorites = ref<SeriesItem[]>([]);
 const localHistory = ref<HistoryRecord[]>([]);
@@ -907,6 +926,64 @@ const updatePillText = computed(() => {
 
 const activeFavorites = computed(() =>
   (account.signedIn ? cloudFavorites.value : localFavorites.value).filter(s => !hiddenIds.value.has(s.id)));
+const reservedIds = computed(() => {
+  const set = new Set<string>();
+  if (!account.signedIn) return set;
+  for (const r of cloudReservations.value) {
+    const k1 = normalizeReservationId(r.series.id);
+    if (k1) set.add(k1);
+    const k2 = normalizeReservationId(r.itemId ?? '');
+    if (k2) set.add(k2);
+  }
+  for (const [k, r] of optimisticReservations.entries()) {
+    if (k) set.add(k);
+    const k1 = normalizeReservationId(r.series.id);
+    if (k1) set.add(k1);
+  }
+  return set;
+});
+function isSeriesReserved(seriesId: string): boolean {
+  const key = normalizeReservationId(seriesId);
+  return Boolean(key && reservedIds.value.has(key));
+}
+function mergeCloudReservations(rows: CloudReservationItem[]): CloudReservationItem[] {
+  const now = Date.now();
+  for (const [k, until] of recentUnreservedUntil.entries()) {
+    if (until <= now) recentUnreservedUntil.delete(k);
+  }
+  const returnedKeys = new Set<string>();
+  for (const row of rows) {
+    const k1 = normalizeReservationId(row.series.id);
+    const k2 = normalizeReservationId(row.itemId ?? '');
+    if (k1) returnedKeys.add(k1);
+    if (k2) returnedKeys.add(k2);
+  }
+  for (const k of Array.from(optimisticReservations.keys())) {
+    if (returnedKeys.has(k)) optimisticReservations.delete(k);
+  }
+  for (const k of Array.from(recentUnreservedUntil.keys())) {
+    if (!returnedKeys.has(k)) recentUnreservedUntil.delete(k);
+  }
+  const filteredServer = rows.filter((row) => {
+    const k1 = normalizeReservationId(row.series.id);
+    const k2 = normalizeReservationId(row.itemId ?? '');
+    return !(k1 && (recentUnreservedUntil.get(k1) ?? 0) > now) && !(k2 && (recentUnreservedUntil.get(k2) ?? 0) > now);
+  });
+  const merged: CloudReservationItem[] = [];
+  const seen = new Set<string>();
+  for (const row of filteredServer) {
+    const key = normalizeReservationId(row.series.id);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(row);
+  }
+  for (const [key, row] of optimisticReservations.entries()) {
+    if (!key || seen.has(key) || (recentUnreservedUntil.get(key) ?? 0) > now) continue;
+    seen.add(key);
+    merged.unshift(row);
+  }
+  return merged;
+}
 const activeHistory = computed(() =>
   mergeHistory(cloudHistory.value, localHistory.value, hiddenIds.value, account.signedIn));
 const isCurrentFavorite = computed(() =>
@@ -1105,6 +1182,9 @@ function clearEpisode() {
   retire(playSession.value);
   playSession.value = null;
   commentsList.value = [];
+  reviewsList.value = [];
+  seriesRating.value = 0;
+  seriesRatingCount.value = 0;
   resetDanmaku();
   opening.value = false;
   fallbackAttemptedEpKey = '';
@@ -1423,7 +1503,12 @@ async function loadCommentsAndDanmaku() {
   void loadDanmakuWindow();
   try {
     const res = await bridgeApi.getComments(series.id, session.episodeId);
-    if (ownsStream(session.streamId)) commentsList.value = res.comments.items;
+    if (ownsStream(session.streamId)) {
+      commentsList.value = res.comments?.items ?? [];
+      reviewsList.value = res.reviews?.items ?? [];
+      seriesRating.value = res.rating ?? 0;
+      seriesRatingCount.value = res.ratingCount ?? 0;
+    }
   } catch (err) {
     if (ownsStream(session.streamId) && (err as Error).name !== 'AbortError') notifyToast('评论加载失败');
   }
@@ -1543,6 +1628,8 @@ async function refreshAllAccountAndExtras(force = true) {
       cloudFavorites.value = [];
       cloudHistory.value = [];
       cloudReservations.value = [];
+      optimisticReservations.clear();
+      recentUnreservedUntil.clear();
       reservationsHasMore.value = false;
       lastAccountSyncAt = Date.now();
       return;
@@ -1550,12 +1637,14 @@ async function refreshAllAccountAndExtras(force = true) {
     const cloud = await bridgeApi.getCloud();
     if (seq !== accountSeq) return;
     if (cloud.partial) notifyToast('部分云端数据未同步，请稍后刷新');
-    cloudFavorites.value = cloud.favorites;
-    cloudHistory.value = cloud.history;
-    cloudReservations.value = cloud.reservations;
-    onlineOffset = cloud.onlineOffset;
-    pendingOffset = cloud.pendingOffset;
-    reservationsHasMore.value = cloud.reservationsHasMore;
+    if (cloud.favoritesOk !== false) cloudFavorites.value = cloud.favorites;
+    if (cloud.historyOk !== false) cloudHistory.value = cloud.history;
+    if (cloud.onlineReservationsOk !== false || cloud.pendingReservationsOk !== false) {
+      cloudReservations.value = mergeCloudReservations(cloud.reservations);
+      onlineOffset = cloud.onlineOffset;
+      pendingOffset = cloud.pendingOffset;
+      reservationsHasMore.value = cloud.reservationsHasMore;
+    }
     lastAccountSyncAt = Date.now();
   } catch (err) {
     if (seq === accountSeq) notifyToast(message(err));
@@ -1575,8 +1664,13 @@ async function logoutAccount() {
 
 function removeFavoriteItem(series: SeriesItem) {
   void guarded('favorite:' + series.id, async () => {
-    await bridgeApi.toggleFavorite(series, false);
-    await refreshAllAccountAndExtras(true);
+    const res = await bridgeApi.toggleFavorite(series, false);
+    if (account.signedIn) {
+      if (res.confirmed && res.favorites) cloudFavorites.value = res.favorites;
+      else cloudFavorites.value = cloudFavorites.value.filter(f => f.id !== series.id);
+    } else {
+      localFavorites.value = localFavorites.value.filter(f => f.id !== series.id);
+    }
     notifyToast(`已取消收藏《${series.title}》`);
   });
 }
@@ -1609,8 +1703,19 @@ function toggleCurrentFavorite(id: string) {
   const series = currentSeries.value, add = !isCurrentFavorite.value;
   if (!series || series.id !== id || hiddenIds.value.has(id)) return;
   void guarded('favorite:' + id, async () => {
-    await bridgeApi.toggleFavorite(series, add);
-    await refreshAllAccountAndExtras();
+    const res = await bridgeApi.toggleFavorite(series, add);
+    if (account.signedIn) {
+      if (res.confirmed && res.favorites) {
+        cloudFavorites.value = res.favorites;
+      } else if (add) {
+        cloudFavorites.value = mergeSeries([series], cloudFavorites.value, new Set());
+      } else {
+        cloudFavorites.value = cloudFavorites.value.filter(f => f.id !== id);
+      }
+    } else {
+      if (add) localFavorites.value = mergeSeries([series], localFavorites.value, new Set());
+      else localFavorites.value = localFavorites.value.filter(f => f.id !== id);
+    }
     if (currentSeries.value?.id === id) notifyToast(add ? '已加入追剧' : '已取消追剧');
   });
 }
@@ -1683,29 +1788,80 @@ async function addCurrentBookmark(posMs: number, streamId: string) {
   notifyToast('已添加精彩场景书签');
 }
 
-async function deleteBookmark(b: BookmarkRecord) {
-  await bridgeApi.removeBookmark(b.createdAt, b.episodeId);
-  await refreshAllAccountAndExtras();
+function deleteBookmark(b: BookmarkRecord) {
+  void guarded(`bookmark:${b.episodeId}-${b.createdAt}`, async () => {
+    await bridgeApi.removeBookmark(b.createdAt, b.episodeId);
+    bookmarks.value = bookmarks.value.filter(x => !(x.episodeId === b.episodeId && x.createdAt === b.createdAt));
+    notifyToast('已删除该精彩场景书签');
+  });
 }
 
-async function restoreHidden(id: string) {
-  await bridgeApi.unhideSeries(id);
-  await refreshAllAccountAndExtras();
+function restoreHidden(id: string) {
+  void guarded('unhide:' + id, async () => {
+    await bridgeApi.unhideSeries(id);
+    hiddenList.value = hiddenList.value.filter(s => s.id !== id);
+    notifyToast('已恢复该剧显示');
+  });
 }
 
 function reserveWork(work: RelatedWorkItem) {
   if (hiddenIds.value.has(work.series.id) || !work.upcoming || !(relatedWorks.value.includes(work) || nextUpcomingSeason.value === work)) return;
-  void guarded('reserve:' + work.series.id, async () => {
-    await bridgeApi.reserve(work);
-    notifyToast('已预约《' + work.series.title + '》');
-    await refreshAllAccountAndExtras();
+  if (!account.signedIn) {
+    showLoginModal.value = true;
+    notifyToast('请先登录红果账号后再预约新季');
+    return;
+  }
+  const key = normalizeReservationId(work.series.id);
+  if (!key || isSeriesReserved(key)) return;
+  void guarded('reserve:' + key, async () => {
+    const res = await bridgeApi.reserve(work);
+    recentUnreservedUntil.delete(key);
+    const placeholder: CloudReservationItem = {
+      series: { ...work.series, badge: '待上线' },
+      online: false,
+      publishAt: 0,
+      publishText: '待上线 · 已预约',
+      itemId: key,
+      itemType: 3,
+    };
+    const confirmedInPending = Boolean(
+      res.confirmed &&
+      res.pendingReservations?.some(
+        r => normalizeReservationId(r.series.id) === key || normalizeReservationId(r.itemId ?? '') === key,
+      ),
+    );
+    if (confirmedInPending && res.pendingReservations) {
+      optimisticReservations.delete(key);
+      const onlineRows = cloudReservations.value.filter(r => r.online);
+      cloudReservations.value = mergeCloudReservations([...onlineRows, ...res.pendingReservations]);
+    } else {
+      optimisticReservations.set(key, placeholder);
+      cloudReservations.value = mergeCloudReservations(cloudReservations.value);
+    }
+    notifyToast(confirmedInPending ? `已预约《${work.series.title}》` : `已预约《${work.series.title}》，上线后自动提醒`);
   });
 }
 
-function cancelReservation(series: SeriesItem) {
-  void guarded('reserve:' + series.id, async () => {
-    await bridgeApi.unreserve(series.id);
-    await refreshAllAccountAndExtras();
+function cancelReservation(row: CloudReservationItem) {
+  const key = normalizeReservationId(row.series.id);
+  const itemKey = normalizeReservationId(row.itemId ?? '');
+  void guarded('reserve:' + key, async () => {
+    await bridgeApi.unreserve(row.series.id, row.itemId, row.itemType);
+    const expireAt = Date.now() + 15_000;
+    if (key) {
+      recentUnreservedUntil.set(key, expireAt);
+      optimisticReservations.delete(key);
+    }
+    if (itemKey) {
+      recentUnreservedUntil.set(itemKey, expireAt);
+      optimisticReservations.delete(itemKey);
+    }
+    cloudReservations.value = cloudReservations.value.filter((r) => {
+      const rk1 = normalizeReservationId(r.series.id);
+      const rk2 = normalizeReservationId(r.itemId ?? '');
+      return rk1 !== key && rk2 !== key && (!itemKey || (rk1 !== itemKey && rk2 !== itemKey));
+    });
+    notifyToast(`已取消预约《${row.series.title}》`);
   });
 }
 

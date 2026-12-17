@@ -23,6 +23,8 @@ class PublicComments(http: OkHttpClient) {
 
     fun read(series: String, episode: String): JSONObject {
         require(series.matches(Regex("[0-9]{6,30}")) && episode.matches(Regex("[0-9]{6,30}")))
+        // 优先走官方 App 评论接口，避免官网 /player 与 /detail 的 __ac_nonce 拦截导致评论空白。
+        readFromAppComments(series, episode)?.let { return it }
         return try {
             val player = page("https://hongguoduanju.com/player/$series/$episode")
             val cached =
@@ -43,12 +45,12 @@ class PublicComments(http: OkHttpClient) {
         } catch (error: Exception) {
             RequestScope.ensureActive()
             if (error !is IOException && error !is RuntimeException) throw error
-            fallbackFromAppComments(series, episode)
+            emptyComments(series, episode)
         }
     }
 
-    private fun fallbackFromAppComments(series: String, episode: String): JSONObject {
-        val empty = JSONObject()
+    private fun emptyComments(series: String, episode: String): JSONObject =
+        JSONObject()
             .put("seriesID", series)
             .put("episodeID", episode)
             .put("reviews", JSONObject().put("total", 0).put("items", JSONArray()))
@@ -57,14 +59,37 @@ class PublicComments(http: OkHttpClient) {
             .put("ratingCount", 0)
             .put("sourceURL", "https://hongguoduanju.com/player/$series/$episode")
             .put("limited", true)
+
+    private fun readFromAppComments(series: String, episode: String): JSONObject? {
         val appResult = try {
             AppCommentPages().read(series, episode, "")
         } catch (e: Exception) {
             RequestScope.ensureActive()
-            return empty
+            return null
         }
-        val comments = appResult.optJSONObject("comments") ?: return empty
-        return empty.put("comments", comments)
+        val allItems = appResult.optJSONArray("items") ?: JSONArray()
+        val total = appResult.optLong("total", allItems.length().toLong()).coerceAtLeast(allItems.length().toLong())
+        val reviews = JSONArray()
+        var ratingSum = 0.0
+        var ratingCount = 0
+        for (i in 0 until allItems.length()) {
+            val row = allItems.optJSONObject(i) ?: continue
+            val rating = row.optDouble("rating", 0.0).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+            if (rating > 0.0) {
+                ratingSum += rating
+                ratingCount++
+            }
+            if (row.optBoolean("isReview", false) || rating > 0.0) {
+                reviews.put(row)
+            }
+        }
+        val reviewItems = if (reviews.length() > 0) reviews else allItems
+        val avgRating = if (ratingCount > 0) (ratingSum / ratingCount) else 0.0
+        return emptyComments(series, episode)
+            .put("reviews", JSONObject().put("total", maxOf(reviewItems.length().toLong(), total)).put("items", reviewItems))
+            .put("comments", JSONObject().put("total", total).put("items", allItems))
+            .put("rating", avgRating)
+            .put("ratingCount", ratingCount)
     }
 
     private fun page(url: String): String {

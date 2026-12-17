@@ -87,10 +87,12 @@
       <div class="top-actions">
         <button
           v-if="nextUpcomingTitle"
-          class="btn btn-primary"
-          @click="emit('reserveUpcoming')"
+          class="btn"
+          :class="nextUpcomingReserved ? 'btn-reserved' : 'btn-primary'"
+          :disabled="nextUpcomingReserved || nextUpcomingBusy"
+          @click="!nextUpcomingReserved && !nextUpcomingBusy && emit('reserveUpcoming')"
         >
-          预约下一季：{{ nextUpcomingTitle }}
+          {{ nextUpcomingReserved ? `✓ 已预约下一季：${nextUpcomingTitle}` : nextUpcomingBusy ? '预约中…' : `预约下一季：${nextUpcomingTitle}` }}
         </button>
         <button class="btn" @click="emit('castToTv')">一键投屏电视</button>
       </div>
@@ -331,6 +333,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { bridgeApi, BridgeError, clampOffset, completedPlayback, danmakuIndex } from '../api/bridge';
 import type { DanmakuItem, VideoThumbsInfo, OpenedPlaySession } from '../api/bridge';
 import { AudioBoostLevel, CasLevel, VideoEffectPipeline } from '../composables/useWebGlCas';
+import { renderBracketEmojis } from '../utils/emoji';
 import {
   DanmakuLaneScheduler,
   loadDanmakuPrefs,
@@ -366,6 +369,8 @@ const props = defineProps<{
   speedOverride: number;
   initialPositionMs: number;
   nextUpcomingTitle: string | null;
+  nextUpcomingReserved?: boolean;
+  nextUpcomingBusy?: boolean;
   isFullscreen?: boolean;
   locked?: boolean;
   hasAlternativeTier?: boolean;
@@ -909,8 +914,9 @@ function onTimeUpdate(ev: Event) {
   while (cursor < props.danmaku.length && props.danmaku[cursor].timeMS <= ms + 200) {
     const d = props.danmaku[cursor++];
     if (d.timeMS >= ms - 600 && activeDanmaku.value.length < 28) {
+      const rendered = { ...d, text: renderBracketEmojis(d.text) };
       const scheduled = danmakuScheduler.schedule(
-        d,
+        rendered,
         ms,
         viewportSize.w,
         metrics,
@@ -1527,6 +1533,13 @@ onBeforeUnmount(() => {
   width: 68px;
 }
 .right-ctrls, .left-ctrls, .badge-group { flex-wrap: wrap; }
+.btn-reserved {
+  background: rgba(52, 211, 153, 0.16);
+  border-color: rgba(52, 211, 153, 0.48);
+  color: #6ee7b7;
+  cursor: default;
+  opacity: 0.92;
+}
 .theatre-wrap { min-height: 0; container-type: inline-size; }
 @container (max-width: 620px) {
   .top-actions, .vol-wrap { display: none; }

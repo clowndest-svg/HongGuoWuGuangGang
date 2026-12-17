@@ -132,7 +132,8 @@ internal class RelatedWorksView(
                     LayoutParams(-1, -2),
                 )
                 card.addView(label(work.season, 12f))
-                val status = label(if (work.upcoming) reserveLabel(work) else "已上线 · 查看剧集", 12f)
+                val status = label("", 12f)
+                applyReserveStatus(status, work)
                 card.addView(status)
                 labels += work to status
                 card.setOnClickListener { open(work, card) }
@@ -192,7 +193,9 @@ internal class RelatedWorksView(
                     minLines = 2
                     ellipsize = android.text.TextUtils.TruncateAt.END
                 })
-                addView(label(if (work.upcoming) reserveLabel(work) else work.label, 12f))
+                val allStatus = label("", 12f)
+                applyReserveStatus(allStatus, work, fallbackOnline = work.label)
+                addView(allStatus)
                 setOnFocusChangeListener { v, focused ->
                     v.background = TvStyle.card(context, focused)
                     if (focused) loadCover(poster, work.series.cover)
@@ -228,7 +231,19 @@ internal class RelatedWorksView(
         super.onDetachedFromWindow()
     }
 
+    private fun applyReserveStatus(view: TextView, work: RelatedWork, fallbackOnline: String = "已上线 · 查看剧集") {
+        if (!work.upcoming) {
+            view.text = fallbackOnline
+            view.setTextColor(Color.WHITE)
+            return
+        }
+        val state = reserveLabel(work)
+        val locked = state == "已预约" || state == "已提交" || state == "预约中…"
+        view.text = state
+        view.setTextColor(if (locked) 0xFF6EE7B7.toInt() else 0xFFFCA5A5.toInt())
+    }
+
     fun refreshLabels() {
-        labels.forEach { (work, view) -> if (work.upcoming) view.text = reserveLabel(work) }
+        labels.forEach { (work, view) -> applyReserveStatus(view, work) }
     }
 }

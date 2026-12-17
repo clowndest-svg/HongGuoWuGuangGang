@@ -125,4 +125,32 @@ class CloudReservationsTest {
             CloudAccountClient(http).reservations(AccountCredentials("test-only"), true)
         }
     }
+
+    @Test
+    fun parsesSubscribeDataBookIdPreservesOuterItemIdAndMatchesNormalizedIds() {
+        val raw =
+            JSONObject(
+                """{"data":{"subscribe_items":[
+                  {"item_id":"888001","item_type":3,"is_online":false,"subscribe_data":{"book_id":"777001","book_name":"新季测试剧","cover":"https://example.com/c.jpg"}}
+                ]}}"""
+            )
+        val row = CloudAccountClient.parseReservations(raw, false).single()
+        assertEquals("777001", row.series.id)
+        assertEquals("888001", row.itemId)
+        assertEquals(3, row.itemType)
+        assertTrue(CloudAccountClient.reservationMatches(row, "777001"))
+        assertTrue(CloudAccountClient.reservationMatches(row, "reservation:777001"))
+        assertTrue(CloudAccountClient.reservationMatches(row, "888001"))
+        assertFalse(CloudAccountClient.reservationMatches(row, "999999"))
+    }
+
+    @Test
+    fun commentEmojiTextConvertsKnownTagsAndPreservesUnknown() {
+        assertEquals(
+            "太爽了😂🤦👍😍🤩🤭",
+            CommentEmojiText.replaceBracketEmojis("太爽了[笑哭][捂脸][赞][爱慕][爽][偷笑]\uFFFC"),
+        )
+        assertEquals("好的👌", CommentEmojiText.replaceBracketEmojis("好的[OK]"))
+        assertEquals("未知[自定义不存在]", CommentEmojiText.replaceBracketEmojis("未知[自定义不存在]"))
+    }
 }

@@ -28,6 +28,14 @@ internal fun validateId(value: String) {
     require(value.matches(Regex("[A-Za-z0-9_-]{1,80}"))) { "标识无效" }
 }
 
+/** 预约条目可能携带 reservation:<数字> 命名空间前缀，单独校验避免误拒。 */
+internal fun JSONObject.reservationId(field: String): String = getString(field).also(::validateReservationId)
+
+internal fun validateReservationId(value: String) {
+    val clean = value.removePrefix("reservation:")
+    require(clean.matches(Regex("[0-9]{1,19}"))) { "预约标识无效" }
+}
+
 /** Windows 用户范围 DPAPI。密文和明文都只走匿名管道，命令行不含用户数据。 */
 internal object UserSecrets {
     private const val PREFIX = "dpapi:v1:"

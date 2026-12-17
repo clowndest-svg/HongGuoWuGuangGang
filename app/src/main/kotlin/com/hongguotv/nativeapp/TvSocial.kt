@@ -389,8 +389,20 @@ class TvSocial(
                         background = TvStyle.card(activity, focused)
                     }
                 }
+            val rating = row.optDouble("rating", 0.0).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+            val scoreText = row.optString("scoreText").trim()
+            val metaParts = buildList {
+                add(author)
+                if (rating > 0.0) {
+                    val formatted = if (rating % 1.0 == 0.0) "${rating.toInt()}分" else "${"%.1f".format(rating)}分"
+                    add("★ $formatted")
+                }
+                if (scoreText.isNotEmpty()) add(scoreText)
+                add("赞 ${row.optLong("likes")}")
+                if (date.isNotEmpty()) add(date)
+            }
             card.addView(
-                label("$author  ·  赞 ${row.optLong("likes")}  ·  $date", 13f).apply {
+                label(metaParts.joinToString("  ·  "), 13f).apply {
                     setTextColor(TvStyle.muted)
                     setPadding(0, 0, 0, dp(8))
                 }
@@ -457,10 +469,18 @@ class TvSocial(
                                 }
                                 cursor = next
                             }
+                            if (seen.isEmpty() && !more) {
+                                list.addView(
+                                    label(if (mode) "暂无整剧剧评" else "本集暂时还没有评论", 16f).apply {
+                                        setTextColor(TvStyle.muted)
+                                        setPadding(dp(8), dp(24), dp(8), dp(24))
+                                    }
+                                )
+                            }
                             status.text =
-                                if (mode) "官网节选 ${seen.size} 条 / 共 ${page.optLong("total")} 条"
+                                if (mode) "精选剧评 ${seen.size} 条 / 共 ${page.optLong("total")} 条"
                                 else "已加载 ${seen.size} 条 / 共 ${page.optLong("total")} 条"
-                            load.text = if (more) "加载更多评论" else if (mode) "官网剧评节选已读完" else "已到末尾"
+                            load.text = if (more) "加载更多评论" else if (mode) "整剧剧评已读完" else "已到末尾"
                         }
                     } catch (_: Exception) {
                         main.post {
@@ -479,10 +499,17 @@ class TvSocial(
                 }
             }
         }
+        lateinit var epTab: TextView
+        lateinit var reviewTab: TextView
+        fun updateTabStyles() {
+            epTab.setTextColor(if (!reviewMode) TvStyle.accent else TvStyle.text)
+            reviewTab.setTextColor(if (reviewMode) TvStyle.accent else TvStyle.text)
+        }
         fun select(mode: Boolean) {
             pageGeneration++
             commentScope?.cancel()
             reviewMode = mode
+            updateTabStyles()
             busy = false
             cursor = ""
             more = true
@@ -491,8 +518,11 @@ class TvSocial(
             list.removeAllViews()
             read()
         }
-        tabs.addView(button("本集评论") { select(false) }, LinearLayout.LayoutParams(0, -2, 1f))
-        tabs.addView(button("整剧剧评") { select(true) }, LinearLayout.LayoutParams(0, -2, 1f))
+        epTab = button("本集评论") { select(false) }
+        reviewTab = button("整剧剧评") { select(true) }
+        tabs.addView(epTab, LinearLayout.LayoutParams(0, -2, 1f))
+        tabs.addView(reviewTab, LinearLayout.LayoutParams(0, -2, 1f))
+        updateTabStyles()
         load = button("加载更多评论") { read() }
         body.addView(load)
         body.addView(label("上下浏览，到底继续加载。发送、回复未接入。", 13f))
@@ -589,6 +619,7 @@ class TvSocial(
             val configuredMax = if (configured > 0) minOf(configured, MAX_LANES) else MAX_LANES
             val maxRows = if (lowMemoryMode) minOf(configuredMax, 4) else configuredMax
             val lanes = region.laneCount(textHeightPx, lineHeightPx, maxRows)
+            val iconSizePx = fill.textSize * 1.15f
             scheduled = DanmakuLayout.assign(
                 items = items,
                 lanes = lanes,
@@ -600,7 +631,7 @@ class TvSocial(
                 density = DanmakuDensity.fromPreference(prefs.getString("density", null)),
                 previousSchedule = scheduled,
                 resumeAtMs = resumeAtMs,
-                measureText = fill::measureText,
+                measureText = { text -> emoji.measureCanvasWidth(text, fill, iconSizePx) },
             )
             invalidate()
         }
@@ -623,12 +654,12 @@ class TvSocial(
                 val saveCount = canvas.save()
                 canvas.clipRect(0, region.topPx, width, region.topPx + region.heightPx)
                 val hasOutline = outline.strokeWidth > 0f
+                val iconSizePx = fill.textSize * 1.15f
                 for (index in first until end) {
                     val item = scheduled[index]
                     val x = item.xAt(now, width)
                     val y = firstBaseline + item.lane * lineHeightPx
-                    if (hasOutline) canvas.drawText(item.text, x, y, outline)
-                    canvas.drawText(item.text, x, y, fill)
+                    emoji.drawCanvasText(canvas, item.text, x, y, iconSizePx, fill, outline, hasOutline)
                 }
                 canvas.restoreToCount(saveCount)
             }

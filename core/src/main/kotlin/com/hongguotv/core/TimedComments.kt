@@ -89,6 +89,7 @@ class TimedComments(
                         .optJSONObject("content")
                         ?.optString("text")
                         .orEmpty()
+                        .replace("\uFFFC", "")
                         .replace(Regex("[\\p{Cc}\\u2028\\u2029]"), " ")
                         .trim()
                         .take(180)

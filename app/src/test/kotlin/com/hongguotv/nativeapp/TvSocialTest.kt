@@ -175,14 +175,32 @@ class TvSocialTest {
     fun knownEmojiUsesImageAndUnknownLabelIsPreserved() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         try {
-            val text =
-                CommentEmoji(controller.get()).render("你好[笑哭]【赞】[未知表情]", 32f)
-                    as android.text.Spanned
+            val emoji = CommentEmoji(controller.get())
+            val text = emoji.render("你好[笑哭]【赞】[未知表情]", 32f) as android.text.Spanned
             assertEquals(
                 2,
                 text.getSpans(0, text.length, android.text.style.ImageSpan::class.java).size,
             )
             assertTrue(text.toString().contains("[未知表情]"))
+
+            val extended = emoji.render("太燃了[爱慕][爽][狗头][未知标签]", 32f) as android.text.Spanned
+            assertEquals(1, extended.getSpans(0, extended.length, android.text.style.ImageSpan::class.java).size)
+            assertTrue(extended.toString().contains("😍"))
+            assertTrue(extended.toString().contains("🐶"))
+            assertTrue(extended.toString().contains("[未知标签]"))
+
+            val segments = emoji.tokenize("真好看[笑哭][爱慕][未知]")
+            assertEquals(
+                listOf(
+                    CommentEmoji.Segment.Plain("真好看"),
+                    CommentEmoji.Segment.Asset("1f602", "[笑哭]"),
+                    CommentEmoji.Segment.Glyph("😍"),
+                    CommentEmoji.Segment.Plain("[未知]"),
+                ),
+                segments,
+            )
+            val paint = android.graphics.Paint().apply { textSize = 24f }
+            assertTrue(emoji.measureCanvasWidth("真好看[笑哭][爱慕]", paint, 28f) > 0f)
         } finally {
             controller.pause().stop().destroy()
         }

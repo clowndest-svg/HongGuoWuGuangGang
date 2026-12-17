@@ -111,4 +111,25 @@ class AppCommentPagesTest {
         assertFalse(result.getBoolean("hasMore"))
         assertEquals("", result.getString("nextCursor"))
     }
+
+    @Test
+    fun acceptsMixedSeriesReviewsAndStripsObjectReplacementChar() {
+        val reviewRow = row(id = "r1", series = "123456", episode = "123456").apply {
+            getJSONObject("comment").getJSONObject("expand")
+                .put("score", "10")
+                .put("score_suffix_text", "观看3小时后点评")
+        }
+        val epRow = row(id = "e1", series = "123456", episode = "234567").apply {
+            getJSONObject("comment").getJSONObject("common").getJSONObject("content")
+                .put("text", "@小果\uFFFC 首评[笑哭]")
+        }
+        val result = AppCommentPages.parse(page(JSONArray().put(reviewRow).put(epRow)), "123456", "234567", "")
+        val items = result.getJSONArray("items")
+        assertEquals(2, items.length())
+        assertEquals(10.0, items.getJSONObject(0).getDouble("rating"), 0.001)
+        assertTrue(items.getJSONObject(0).getBoolean("isReview"))
+        assertEquals("观看3小时后点评", items.getJSONObject(0).getString("scoreText"))
+        assertEquals("@小果 首评[笑哭]", items.getJSONObject(1).getString("content"))
+        assertFalse(items.getJSONObject(1).getBoolean("isReview"))
+    }
 }

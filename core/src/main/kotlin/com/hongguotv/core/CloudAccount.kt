@@ -101,6 +101,8 @@ data class CloudReservation(
     val online: Boolean,
     val publishAt: Long,
     val publishText: String = "",
+    val itemId: String = "",
+    val itemType: Int = 3,
 )
 
 data class ReservationPage(val rows: List<CloudReservation>, val hasMore: Boolean)
@@ -324,17 +326,18 @@ class CloudAccountClient(private val http: OkHttpClient) {
     }
 
     /** 待上线列表可能用 reservation: 前缀标识预约条目。 */
-    fun unreserve(credentials: AccountCredentials, seriesId: String) {
+    @JvmOverloads
+    fun unreserve(credentials: AccountCredentials, seriesId: String, itemType: Int = 3) {
         val id = seriesId.removePrefix("reservation:")
         require(id.matches(Regex("[0-9]{1,19}"))) { "预约编号无效" }
-        writeReservation(credentials, id.toBigInteger(), opType = 2)
+        writeReservation(credentials, id.toBigInteger(), opType = 2, itemType = itemType.takeIf { it > 0 } ?: 3)
     }
 
-    private fun writeReservation(credentials: AccountCredentials, id: Number, opType: Int) {
+    private fun writeReservation(credentials: AccountCredentials, id: Number, opType: Int, itemType: Int = 3) {
         val body =
             JSONObject()
                 .put("item_id", id)
-                .put("item_type", 3)
+                .put("item_type", itemType)
                 .put("op_type", opType)
                 .put("subscribe_source", 0)
                 .toString()
@@ -447,6 +450,15 @@ class CloudAccountClient(private val http: OkHttpClient) {
             return result.sortedByDescending { it.collectedAt }.distinctBy { it.series.id }
         }
 
+        /** 判断某条预约记录是否与给定剧集/预约编号匹配（忽略 reservation: 前缀并兼容外层 item_id）。 */
+        fun reservationMatches(row: CloudReservation, targetId: String): Boolean {
+            val cleanTarget = targetId.removePrefix("reservation:").trim()
+            if (cleanTarget.isEmpty()) return false
+            val cleanSeries = row.series.id.removePrefix("reservation:").trim()
+            val cleanItem = row.itemId.removePrefix("reservation:").trim()
+            return cleanSeries == cleanTarget || (cleanItem.isNotEmpty() && cleanItem == cleanTarget)
+        }
+
         fun parseReservations(raw: JSONObject, online: Boolean): List<CloudReservation> {
             val data = raw.optJSONObject("data") ?: throw IOException("预约数据格式已变化，请稍后重试")
             // A null list is the upstream's empty category; missing/non-array data is an error.
@@ -465,24 +477,26 @@ class CloudAccountClient(private val http: OkHttpClient) {
                         val seriesId =
                             video
                                 .str("series_id")
+                                .ifBlank { video.str("book_id") }
                                 .ifBlank { row.str("series_id") }
                                 .ifBlank { row.str("book_id") }
+                        val outerItemId = row.str("item_id").takeIf { it.matches(Regex("[0-9]{1,30}")) }.orEmpty()
+                        val itemType = row.optInt("item_type", 3).takeIf { it > 0 } ?: 3
                         // Unpublished entries use a flat reservation item, without a playable
                         // series ID.
                         // Namespace that key so it can never be mistaken for a playback ID.
                         val id =
                             if (seriesId.matches(Regex("[0-9]{1,30}"))) seriesId
-                            else if (
-                                !online &&
-                                    video === row &&
-                                    row.str("item_id").matches(Regex("[0-9]{1,30}"))
-                            )
-                                "reservation:" + row.str("item_id")
+                            else if (!online && video === row && outerItemId.isNotEmpty())
+                                "reservation:$outerItemId"
                             else return@mapNotNull null
                         val title =
                             row.str("series_title")
                                 .ifBlank { video.str("title") }
+                                .ifBlank { video.str("series_title") }
                                 .ifBlank { video.str("book_name") }
+                                .ifBlank { row.str("title") }
+                                .ifBlank { row.str("book_name") }
                                 .ifBlank { row.str("name") }
                         if (title.isBlank()) return@mapNotNull null
                         if (row.has("is_online") && row.optBoolean("is_online") != online)
@@ -512,7 +526,7 @@ class CloudAccountClient(private val http: OkHttpClient) {
                                 else "待上线",
                                 video.str("category"),
                             )
-                        CloudReservation(series, online, stamp, row.str("expected_rec_text"))
+                        CloudReservation(series, online, stamp, row.str("expected_rec_text"), outerItemId, itemType)
                     }
                     .distinctBy { it.series.id }
             if (rows.length() > 0 && result.isEmpty()) throw IOException("预约条目格式已变化，请稍后重试")

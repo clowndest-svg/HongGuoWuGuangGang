@@ -2234,17 +2234,28 @@ class MainActivity : Activity() {
                     if (rows.isEmpty()) tvTools.info("相关剧集", "暂无相关剧集或可预约作品", anchor)
                     else tvTools.choose(
                         "${series.title} · 相关剧集",
-                        rows.map { "${it.series.title} · ${if (it.upcoming) cloudAccount.reservationLabel(it) else "查看剧集"}" },
+                        rows.map {
+                            val state = if (it.upcoming) {
+                                val label = cloudAccount.reservationLabel(it)
+                                if (label == "已预约") "✓ 已预约" else label
+                            } else "查看剧集"
+                            "${it.series.title} · $state"
+                        },
                         anchor,
                         { index ->
                             val chosen = rows[index]
                             if (!chosen.upcoming) openDetail(chosen.series, false)
                             else if (!cloudAccount.signedIn) cloudAccount.show()
                             else {
-                                val accountScope = cloudAccount.historyScope
-                                cloudAccount.reserve(chosen) { message ->
-                                    if (stillCurrent() && accountScope == cloudAccount.historyScope)
-                                        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                                val label = cloudAccount.reservationLabel(chosen)
+                                if (label == "已预约" || label == "已提交" || label == "预约中…") {
+                                    Toast.makeText(this, "《${chosen.series.title}》${label}，上线后自动提醒", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    val accountScope = cloudAccount.historyScope
+                                    cloudAccount.reserve(chosen) { message ->
+                                        if (stillCurrent() && accountScope == cloudAccount.historyScope)
+                                            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             }
                         },
@@ -3374,11 +3385,16 @@ class MainActivity : Activity() {
                     if (related.upcoming) {
                         if (!cloudAccount.signedIn) cloudAccount.show()
                         else {
-                            val scope = cloudAccount.historyScope
-                            cloudAccount.reserve(related) { message ->
-                                if (screen == "detail" && detail?.series?.id == data.series.id &&
-                                    scope == cloudAccount.historyScope)
-                                    Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                            val label = cloudAccount.reservationLabel(related)
+                            if (label == "已预约" || label == "预约中…") {
+                                Toast.makeText(this, "《${related.series.title}》${label}，上线后自动提醒", Toast.LENGTH_SHORT).show()
+                            } else {
+                                val scope = cloudAccount.historyScope
+                                cloudAccount.reserve(related) { message ->
+                                    if (screen == "detail" && detail?.series?.id == data.series.id &&
+                                        scope == cloudAccount.historyScope)
+                                        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                                }
                             }
                         }
                     } else {
@@ -5854,7 +5870,11 @@ class MainActivity : Activity() {
                 }.apply { tag = "cancel-next-season" }
             }
             if (upcomingSeason != null) {
-                addButton(seasonal, "${cloudAccount.reservationLabel(upcomingSeason)}《${upcomingSeason.series.title}》") {
+                val rLabel = cloudAccount.reservationLabel(upcomingSeason)
+                val locked = rLabel == "已预约" || rLabel == "已提交" || rLabel == "预约中…"
+                val btnText = if (rLabel == "已预约") "✓ 已预约《${upcomingSeason.series.title}》" else "${rLabel}《${upcomingSeason.series.title}》"
+                addButton(seasonal, btnText) {
+                    if (locked) return@addButton
                     if (!cloudAccount.signedIn) cloudAccount.show()
                     else {
                         val scope = cloudAccount.historyScope
@@ -5865,7 +5885,13 @@ class MainActivity : Activity() {
                             }
                         }
                     }
-                }.apply { tag = "reserve-upcoming-season" }
+                }.apply {
+                    tag = "reserve-upcoming-season"
+                    if (locked) {
+                        isEnabled = false
+                        alpha = 0.58f
+                    }
+                }
             }
             for (i in 0 until seasonal.childCount) {
                 val button = seasonal.getChildAt(i) as TextView
@@ -6252,16 +6278,34 @@ class MainActivity : Activity() {
                 })
                 updateSeasonBanner()
             } else if (upcoming != null) {
-                val actionLabel = if (cloudAccount.reservationLabel(upcoming) == "已预约") "已预约下一季" else "点此或按菜单键一键预约"
-                val banner = text("下一季《${upcoming.series.title}》待上线 · $actionLabel", 13f).apply {
+                val initLabel = cloudAccount.reservationLabel(upcoming)
+                val initLocked = initLabel == "已预约" || initLabel == "已提交" || initLabel == "预约中…"
+                val banner = text("", 13f).apply {
                     setPadding(dp(14), dp(9), dp(14), dp(9))
                     setSingleLine(true)
                     ellipsize = TextUtils.TruncateAt.END
                     background = TvStyle.shape(this@MainActivity, Color.argb(185, 22, 28, 42))
-                    setOnClickListener {
-                        if (!cloudAccount.signedIn) cloudAccount.show()
-                        else cloudAccount.reserve(upcoming) { msg ->
-                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                    fun syncBanner() {
+                        val cur = cloudAccount.reservationLabel(upcoming)
+                        val done = cur == "已预约" || cur == "已提交" || cur == "预约中…"
+                        text = if (done) "下一季《${upcoming.series.title}》待上线 · ✓ $cur"
+                        else "下一季《${upcoming.series.title}》待上线 · 点此或按菜单键一键预约"
+                        isClickable = !done
+                        alpha = if (done) 0.78f else 1f
+                    }
+                    syncBanner()
+                    if (!initLocked) {
+                        setOnClickListener {
+                            val cur = cloudAccount.reservationLabel(upcoming)
+                            if (cur == "已预约" || cur == "已提交" || cur == "预约中…") return@setOnClickListener
+                            if (!cloudAccount.signedIn) cloudAccount.show()
+                            else {
+                                cloudAccount.reserve(upcoming) { msg ->
+                                    syncBanner()
+                                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                                }
+                                syncBanner()
+                            }
                         }
                     }
                 }

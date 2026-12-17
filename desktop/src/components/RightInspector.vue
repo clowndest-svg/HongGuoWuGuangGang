@@ -94,19 +94,47 @@
           </button>
           <button class="btn" @click="emit('refreshComments')">刷新评论</button>
         </div>
-        <div v-if="!comments.length" class="empty-hint">暂无公开热评</div>
-        <div v-for="c in comments" :key="c.id" class="comment-card card">
-          <div class="c-author">{{ c.author || '剧友' }}</div>
-          <div class="c-text">{{ c.content }}</div>
+        <div v-if="seriesRating > 0 && seriesRatingCount > 0" class="rating-summary card">
+          <span class="rating-score">★ {{ seriesRating.toFixed(1) }} 分</span>
+          <span class="rating-count">共 {{ seriesRatingCount }} 条口碑点评</span>
         </div>
+        <div v-if="!reviews.length && !comments.length" class="empty-hint">暂无公开热评</div>
+        <template v-if="reviews.length">
+          <div class="comment-group-title">剧集口碑点评（{{ reviews.length }}）</div>
+          <div v-for="r in reviews" :key="'rev-' + r.id" class="comment-card card">
+            <div class="c-head">
+              <span class="c-author">{{ r.author || '剧友' }}</span>
+              <span v-if="r.scoreText || (r.rating && r.rating > 0)" class="c-score">
+                ★ {{ r.scoreText || `${r.rating}分` }}
+              </span>
+              <span v-if="r.likes > 0" class="c-likes">👍 {{ r.likes }}</span>
+            </div>
+            <div class="c-text">{{ renderBracketEmojis(r.content) }}</div>
+          </div>
+        </template>
+        <template v-if="comments.length">
+          <div v-if="reviews.length" class="comment-group-title">分集热评（{{ comments.length }}）</div>
+          <div v-for="c in comments" :key="c.id" class="comment-card card">
+            <div class="c-head">
+              <span class="c-author">{{ c.author || '剧友' }}</span>
+              <span v-if="c.likes > 0" class="c-likes">👍 {{ c.likes }}</span>
+            </div>
+            <div class="c-text">{{ renderBracketEmojis(c.content) }}</div>
+          </div>
+        </template>
       </div>
 
       <!-- 系列季与预约 -->
       <div v-else-if="activeTab === 'related'" class="section">
         <div v-if="nextUpcoming" class="upcoming-card card">
           <div class="up-title">待上线下一季：{{ nextUpcoming.series.title }}</div>
-          <button class="btn btn-primary" @click="emit('reserveWork', nextUpcoming)">
-            一键预约上线提醒
+          <button
+            class="btn"
+            :class="isWorkReserved(nextUpcoming.series.id) ? 'btn-reserved' : 'btn-primary'"
+            :disabled="isWorkReserved(nextUpcoming.series.id) || isWorkReserving(nextUpcoming.series.id)"
+            @click="!isWorkReserved(nextUpcoming.series.id) && emit('reserveWork', nextUpcoming)"
+          >
+            {{ isWorkReserved(nextUpcoming.series.id) ? '✓ 已预约（上线后提醒）' : isWorkReserving(nextUpcoming.series.id) ? '预约中…' : '一键预约上线提醒' }}
           </button>
         </div>
         <button v-if="relatedError" class="btn" @click="emit('retryRelated')">{{ relatedError }} · 重试</button>
@@ -116,10 +144,12 @@
           <div class="rel-sub">{{ w.label }}</div>
           <button
             v-if="w.upcoming"
-            class="btn btn-primary"
-            @click="emit('reserveWork', w)"
+            class="btn"
+            :class="isWorkReserved(w.series.id) ? 'btn-reserved' : 'btn-primary'"
+            :disabled="isWorkReserved(w.series.id) || isWorkReserving(w.series.id)"
+            @click="!isWorkReserved(w.series.id) && emit('reserveWork', w)"
           >
-            预约提醒
+            {{ isWorkReserved(w.series.id) ? '✓ 已预约' : isWorkReserving(w.series.id) ? '预约中…' : '预约提醒' }}
           </button>
           <button v-else class="btn" @click="emit('switchSeries', w.series)">立即观看</button>
         </div>
@@ -178,6 +208,7 @@ import type {
   SeriesOverrideConfig,
 } from '../api/bridge';
 import type { AudioBoostLevel, CasLevel } from '../composables/useWebGlCas';
+import { normalizeReservationId, renderBracketEmojis } from '../utils/emoji';
 
 const props = defineProps<{
   opening: boolean;
@@ -190,7 +221,11 @@ const props = defineProps<{
   isFavorite: boolean;
   related: RelatedWorkItem[];
   nextUpcoming: RelatedWorkItem | null;
+  reservedIds: Set<string>;
   comments: CommentItem[];
+  reviews: CommentItem[];
+  seriesRating: number;
+  seriesRatingCount: number;
   danmakuEnabled: boolean;
   tiers: RenditionTier[];
   activeTierUrl: string;
@@ -198,6 +233,16 @@ const props = defineProps<{
   audioLevel: AudioBoostLevel;
   override: SeriesOverrideConfig;
 }>();
+
+function isWorkReserved(seriesId: string): boolean {
+  const key = normalizeReservationId(seriesId);
+  return Boolean(key && props.reservedIds.has(key));
+}
+
+function isWorkReserving(seriesId: string): boolean {
+  const key = normalizeReservationId(seriesId);
+  return props.busy.has('reserve:' + seriesId) || (Boolean(key) && props.busy.has('reserve:' + key));
+}
 
 const emit = defineEmits<{
   (e: 'retryRelated'): void;
@@ -415,6 +460,51 @@ function onOutroChange(ev: Event) {
   display: flex;
   gap: 8px;
   margin-bottom: 10px;
+}
+.rating-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  font-size: 12px;
+}
+.rating-score {
+  color: #fbbf24;
+  font-weight: 700;
+  font-size: 13px;
+}
+.rating-count {
+  color: var(--text-sub);
+}
+.comment-group-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-sub);
+  margin: 8px 0 6px;
+}
+.c-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  flex-wrap: wrap;
+}
+.c-score {
+  font-size: 11px;
+  color: #fbbf24;
+}
+.c-likes {
+  font-size: 11px;
+  color: var(--text-sub);
+  margin-left: auto;
+}
+.btn-reserved {
+  background: rgba(52, 211, 153, 0.14);
+  border-color: rgba(52, 211, 153, 0.42);
+  color: #6ee7b7;
+  cursor: default;
+  opacity: 0.92;
 }
 .comment-card,
 .upcoming-card,

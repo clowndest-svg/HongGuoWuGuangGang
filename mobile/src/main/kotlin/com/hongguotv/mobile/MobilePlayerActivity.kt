@@ -18,6 +18,7 @@ import android.os.SystemClock
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import androidx.recyclerview.widget.GridLayoutManager
+import com.hongguotv.core.CommentEmojiText
 import com.hongguotv.core.PrefetchPolicy
 import com.hongguotv.core.StreamLadder
 import com.hongguotv.core.VideoTracks
@@ -327,6 +328,7 @@ class MobilePlayerActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (!::playerView.isInitialized) return
+        refreshUpcomingBanner()
         resumePlayback()
     }
 
@@ -620,10 +622,15 @@ class MobilePlayerActivity : Activity() {
             ).apply { bottomMargin = dp(8) }
             setOnClickListener {
                 nextUpcoming?.let { work ->
+                    if (runtime.account.isReserved(work.series.id) || runtime.account.isReserving(work.series.id)) {
+                        return@setOnClickListener
+                    }
                     runtime.account.reserveWork(work) { res ->
+                        refreshUpcomingBanner()
                         res.onSuccess { msg -> Toast.makeText(this@MobilePlayerActivity, msg, Toast.LENGTH_LONG).show() }
                             .onFailure { err -> Toast.makeText(this@MobilePlayerActivity, err.message ?: "预约失败", Toast.LENGTH_SHORT).show() }
                     }
+                    refreshUpcomingBanner()
                 }
             }
         }
@@ -1214,7 +1221,7 @@ class MobilePlayerActivity : Activity() {
                     if (destroyed || isFinishing || isDestroyed || ticket != detailGeneration) return@post
                     relatedCache = rel
                     nextUpcoming = RelatedWorks.nextUpcomingSeason(series, rel)
-                    upcomingText.text = nextUpcoming?.let { "下一季《${it.series.title}》待上线 · 预约 ›" } ?: ""
+                    refreshUpcomingBanner()
                     renderControlsVisibility()
                 }
             }
@@ -2073,21 +2080,53 @@ class MobilePlayerActivity : Activity() {
                         auxExecutor.execute {
                             runCatching { scope.run { publicComments.read(series.id, epId) } }
                                 .onSuccess { json ->
+                                    val rating = json.optDouble("rating", 0.0)
+                                    val ratingCount = json.optInt("ratingCount", 0)
                                     val lines = buildList {
+                                        if (rating > 0.0 && ratingCount > 0) {
+                                            add("★ 综合评分 ${String.format(java.util.Locale.CHINA, "%.1f", rating)} 分（${ratingCount} 条点评）")
+                                        }
+                                        val reviewArr = json.optJSONObject("reviews")?.optJSONArray("items")
+                                        if (reviewArr != null && reviewArr.length() > 0) {
+                                            add("── 剧集口碑点评 ──")
+                                            for (i in 0 until reviewArr.length()) {
+                                                val c = reviewArr.optJSONObject(i) ?: continue
+                                                val author = c.optString("author").ifBlank { "观众" }
+                                                val score = c.optString("scoreText").ifBlank {
+                                                    val r = c.optDouble("rating", 0.0)
+                                                    if (r > 0.0) "${r.toInt()}分" else ""
+                                                }
+                                                val likes = c.optInt("likes", 0)
+                                                val meta = listOfNotNull(
+                                                    score.takeIf { it.isNotBlank() }?.let { "★ $it" },
+                                                    likes.takeIf { it > 0 }?.let { "👍 $it" },
+                                                ).joinToString(" · ")
+                                                val text = CommentEmojiText.replaceBracketEmojis(c.optString("content"))
+                                                add(if (meta.isNotEmpty()) "【$author】($meta)\n$text" else "【$author】\n$text")
+                                            }
+                                        }
                                         val arr = json.optJSONObject("comments")?.optJSONArray("items")
-                                        if (arr != null) {
+                                        if (arr != null && arr.length() > 0) {
+                                            if (reviewArr != null && reviewArr.length() > 0) add("── 本集热评 ──")
                                             for (i in 0 until arr.length()) {
                                                 val c = arr.optJSONObject(i) ?: continue
-                                                add("【${c.optString("author").ifBlank { "观众" }}】${c.optString("content")}")
+                                                val author = c.optString("author").ifBlank { "观众" }
+                                                val likes = c.optInt("likes", 0)
+                                                val likeTag = if (likes > 0) "（👍 $likes）" else ""
+                                                val text = CommentEmojiText.replaceBracketEmojis(c.optString("content"))
+                                                add("【$author】$likeTag\n$text")
                                             }
                                         }
                                     }
+                                    val commentCount = (json.optJSONObject("reviews")?.optJSONArray("items")?.length() ?: 0) +
+                                        (json.optJSONObject("comments")?.optJSONArray("items")?.length() ?: 0)
                                     main.post {
                                         if (!currentPage(ticket) || hotScope !== scope || requestedEpisodeId != epId) return@post
                                         hotScope = null
                                         val tv = TextView(this).apply {
                                             text = if (lines.isEmpty()) "暂无公开热评" else lines.joinToString("\n\n")
                                             textSize = 14f
+                                            setLineSpacing(0f, 1.25f)
                                             setTextColor(MobileStyle.textPrimary)
                                             setPadding(
                                                 MobileStyle.dp(this@MobilePlayerActivity, 16),
@@ -2098,7 +2137,7 @@ class MobilePlayerActivity : Activity() {
                                         }
                                         MobileStyle.showDialog(
                                             AlertDialog.Builder(this)
-                                                .setTitle("热门剧评（${lines.size}）")
+                                                .setTitle("热门剧评（${commentCount}）")
                                                 .setView(ScrollView(this).apply { addView(tv) })
                                                 .setPositiveButton("关闭", null),
                                         )
@@ -2118,22 +2157,62 @@ class MobilePlayerActivity : Activity() {
         )
     }
 
+    private fun refreshUpcomingBanner() {
+        val work = nextUpcoming
+        if (work == null) {
+            upcomingText.text = ""
+            return
+        }
+        val state = runtime.account.reservationLabel(work)
+        val locked = state == "已预约" || state == "预约中…"
+        upcomingText.text = when (state) {
+            "已预约" -> "下一季《${work.series.title}》待上线 · ✓ 已预约"
+            "预约中…" -> "下一季《${work.series.title}》· 预约中…"
+            else -> "下一季《${work.series.title}》待上线 · 预约 ›"
+        }
+        upcomingBanner.isEnabled = !locked
+        upcomingBanner.isClickable = !locked
+        upcomingBanner.alpha = if (locked) 0.72f else 1f
+        upcomingBanner.background = MobileStyle.roundedBg(
+            if (locked) 0xB8142620.toInt() else 0xB8181B26.toInt(),
+            16,
+            this,
+            if (locked) 0x8034D399.toInt() else 0x80FF4B3E.toInt(),
+        )
+    }
+
     private fun showRelatedDialog() {
         val list = relatedCache
         if (list.isEmpty()) {
             Toast.makeText(this, "暂无系列季或关联短剧", Toast.LENGTH_SHORT).show()
             return
         }
-        val labels = list.map { "${it.series.title}（${it.label}）" }.toTypedArray()
+        val labels = list.map { work ->
+            if (work.upcoming) {
+                val state = runtime.account.reservationLabel(work)
+                val badge = if (state == "已预约") "✓ 已预约" else state
+                "${work.series.title}（${listOf(work.season, badge).filter { it.isNotBlank() }.joinToString(" · ")}）"
+            } else {
+                "${work.series.title}（${work.label}）"
+            }
+        }.toTypedArray()
         MobileStyle.showDialog(
             AlertDialog.Builder(this)
                 .setTitle("系列季与关联推荐")
                 .setItems(labels) { _, idx ->
                     val work = list[idx]
                     if (work.upcoming) {
-                        runtime.account.reserveWork(work) { res ->
-                            res.onSuccess { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
-                                .onFailure { Toast.makeText(this, it.message ?: "预约失败", Toast.LENGTH_SHORT).show() }
+                        if (runtime.account.isReserved(work.series.id)) {
+                            Toast.makeText(this, "《${work.series.title}》已预约，上线后自动提醒", Toast.LENGTH_SHORT).show()
+                        } else if (runtime.account.isReserving(work.series.id)) {
+                            Toast.makeText(this, "正在预约《${work.series.title}》，请稍候", Toast.LENGTH_SHORT).show()
+                        } else {
+                            runtime.account.reserveWork(work) { res ->
+                                refreshUpcomingBanner()
+                                res.onSuccess { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+                                    .onFailure { Toast.makeText(this, it.message ?: "预约失败", Toast.LENGTH_SHORT).show() }
+                            }
+                            refreshUpcomingBanner()
                         }
                     } else {
                         runtime.openPlayer(this, work.series)

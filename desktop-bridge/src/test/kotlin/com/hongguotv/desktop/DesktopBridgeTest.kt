@@ -854,4 +854,70 @@ class DesktopBridgeTest {
             dir.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun reservationUnreserveAcceptsNamespacedIdAndConfirmsRemoval() {
+        validateReservationId("reservation:123456")
+        validateReservationId("751234567890")
+        assertThrows(IllegalArgumentException::class.java) { validateReservationId("other:123456") }
+        assertThrows(IllegalArgumentException::class.java) { validateReservationId("abc") }
+
+        val dir = Files.createTempDirectory("desktop-reserve-test-")
+        try {
+            var pendingList = mutableListOf(
+                """{"item_id":"123456","item_type":3,"is_online":false,"name":"待上线新季"}""",
+            )
+            val unreservePayloads = mutableListOf<Long>()
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                val req = chain.request()
+                val res = Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                when (req.url.encodedPath) {
+                    "/reading/user/subscribe/list/v0/" -> {
+                        val isOnline = req.url.queryParameter("is_online") == "true"
+                        val items = if (isOnline) "" else pendingList.joinToString(",")
+                        res.body("""{"code":0,"data":{"has_more":false,"subscribe_items":[$items]}}""".toResponseBody())
+                    }
+                    "/reading/bookapi/search/uncover_subscribe/v1/" -> {
+                        val buf = okio.Buffer().apply { req.body!!.writeTo(this) }
+                        val parsed = java.util.zip.GZIPInputStream(buf.inputStream()).bufferedReader().use { JSONObject(it.readText()) }
+                        val id = parsed.getLong("item_id")
+                        if (parsed.getInt("op_type") == 2) {
+                            unreservePayloads += id
+                            pendingList.clear()
+                        } else {
+                            pendingList = mutableListOf(
+                                """{"item_id":"$id","item_type":3,"is_online":false,"name":"新预约测试剧"}""",
+                            )
+                        }
+                        res.body("""{"code":0}""".toResponseBody())
+                    }
+                    else -> res.body("""{"code":0,"data":{}}""".toResponseBody())
+                }
+                res.build()
+            }.build()
+            LocalState(dir).use { local ->
+                AccountApi(dir, http, local).use { api ->
+                    // 注入已登录会话凭据验证 reserve / unreserve 全链路
+                    val credsField = AccountApi::class.java.getDeclaredField("currentCredentials").apply { isAccessible = true }
+                    credsField.set(api, com.hongguotv.core.AccountCredentials("sessionid=test"))
+
+                    val unres = api.unreserve(JSONObject().put("seriesId", "reservation:123456"))
+                    assertTrue(unres.getBoolean("ok"))
+                    assertTrue(unres.getBoolean("confirmed"))
+                    assertEquals(listOf(123456L), unreservePayloads)
+
+                    val work = JSONObject()
+                        .put("series", Series("987654", "新预约测试剧").toJson())
+                        .put("upcoming", true)
+                        .put("season", "第2季")
+                    val reserved = api.reserve(JSONObject().put("work", work))
+                    assertTrue(reserved.getBoolean("ok"))
+                    assertTrue(reserved.getBoolean("confirmed"))
+                    assertEquals(1, reserved.getJSONArray("pendingReservations").length())
+                }
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
 }

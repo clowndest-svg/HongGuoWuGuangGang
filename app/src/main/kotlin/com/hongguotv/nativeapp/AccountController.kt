@@ -216,9 +216,8 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     fun reservationLabel(work: RelatedWork): String =
         when {
             !signedIn -> "登录后预约"
-            reservationState(false).rows.any {
-                it.series.id == work.series.id || it.series.id == "reservation:${work.series.id}"
-            } -> "已预约"
+            reservationState(false).rows.any { CloudAccountClient.reservationMatches(it, work.series.id) } ||
+                reservationState(true).rows.any { CloudAccountClient.reservationMatches(it, work.series.id) } -> "已预约"
             work.series.id in pendingReservations -> "预约中…"
             work.series.id in acceptedReservations -> "已提交"
             else -> "预约"
@@ -241,7 +240,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                     if (attempt > 0) Thread.sleep(750)
                     if (closed || token != generation) break
                     rows = runCatching { client.reservations(account, false) }.getOrNull() ?: rows
-                    if (rows.orEmpty().any { it.series.id == work.series.id || it.series.id == "reservation:${work.series.id}" }) break
+                    if (rows.orEmpty().any { CloudAccountClient.reservationMatches(it, work.series.id) }) break
                 }
                 rows
             },
@@ -252,6 +251,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                     rows, loaded = true, message = "已读取 ${rows.size} 部预约记录"))
                 val confirmed = reservationLabel(work) == "已预约"
                 if (confirmed) acceptedReservations -= work.series.id
+                notifyReservationsSnapshot()
                 changed()
                 done(if (confirmed) "已预约" else "预约已提交")
             },
@@ -371,25 +371,58 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         val account = credentials ?: run { show(); done("请先登录"); return }
         if (closed) { done("当前状态不可操作"); return }
         val cleanId = seriesId.removePrefix("reservation:")
+        val existing = (reservationState(false).rows + reservationState(true).rows)
+            .firstOrNull { CloudAccountClient.reservationMatches(it, seriesId) }
+        val itemId = existing?.itemId?.takeIf { it.matches(Regex("[0-9]{1,19}")) }.orEmpty()
+        val itemType = existing?.itemType?.takeIf { it > 0 } ?: 3
+        val primaryId = itemId.ifEmpty { seriesId }
+        val alternateId = if (itemId.isNotEmpty() && itemId != cleanId) cleanId else ""
         val token = generation
         task(
             {
-                client.unreserve(account, seriesId)
-                runCatching { client.reservationsPage(account, false) }.getOrNull()
+                client.unreserve(account, primaryId, itemType)
+                fun fetchBoth() =
+                    runCatching { client.reservationsPage(account, false) }.getOrNull() to
+                        runCatching { client.reservationsPage(account, true) }.getOrNull()
+                fun matchesAny(rows: List<CloudReservation>) =
+                    rows.any { row ->
+                        CloudAccountClient.reservationMatches(row, seriesId) ||
+                            (itemId.isNotEmpty() && CloudAccountClient.reservationMatches(row, itemId))
+                    }
+                var pages = fetchBoth()
+                val stillThere = matchesAny(pages.first?.rows.orEmpty() + pages.second?.rows.orEmpty())
+                if (stillThere && !closed && token == generation) {
+                    if (alternateId.isNotEmpty()) runCatching { client.unreserve(account, alternateId, 3) }
+                    Thread.sleep(750)
+                    if (!closed && token == generation) pages = fetchBoth()
+                }
+                pages
             },
-            { page ->
+            { (pendingPage, onlinePage) ->
                 if (closed || token != generation) return@task
                 acceptedReservations -= cleanId
                 acceptedReservations -= seriesId
-                val updatedRows = page?.rows ?: reservationState(false).rows.filterNot {
-                    it.series.id == seriesId || it.series.id == "reservation:$cleanId"
+                if (itemId.isNotEmpty()) acceptedReservations -= itemId
+                fun filterOut(rows: List<CloudReservation>) = rows.filterNot { row ->
+                    CloudAccountClient.reservationMatches(row, seriesId) ||
+                        (itemId.isNotEmpty() && CloudAccountClient.reservationMatches(row, itemId))
                 }
-                reservations = reservations + (false to ReservationState(
-                    updatedRows,
-                    loaded = true,
-                    hasMore = page?.hasMore ?: reservationState(false).hasMore,
-                    message = "已读取 ${updatedRows.size} 部预约记录",
-                ))
+                val updatedPending = filterOut(pendingPage?.rows ?: reservationState(false).rows)
+                val updatedOnline = filterOut(onlinePage?.rows ?: reservationState(true).rows)
+                reservations = reservations +
+                    (false to ReservationState(
+                        updatedPending,
+                        loaded = true,
+                        hasMore = pendingPage?.hasMore ?: reservationState(false).hasMore,
+                        message = "已读取 ${updatedPending.size} 部预约记录",
+                    )) +
+                    (true to ReservationState(
+                        updatedOnline,
+                        loaded = reservationState(true).loaded || onlinePage != null,
+                        hasMore = onlinePage?.hasMore ?: reservationState(true).hasMore,
+                        message = "已读取 ${updatedOnline.size} 部预约记录",
+                    ))
+                notifyReservationsSnapshot()
                 changed()
                 done("已取消预约")
             },
@@ -1197,6 +1230,9 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                     rows.distinctBy { it.series.id }.sortedByDescending { it.updatedAt }.take(50)
                 status = "已读取 ${rows.size} 部云端观看记录"
                 changed()
+                if (reservations[false]?.loaded != true && !reservations.values.any { it.loading }) {
+                    refreshReservations()
+                }
                 if (after != null) after()
                 else if (showResult) { toast(status); show() }
             },

@@ -52,15 +52,21 @@ class AppCommentPages {
                 val row = rows.optJSONObject(i)?.optJSONObject("comment") ?: continue
                 val common = row.optJSONObject("common") ?: continue
                 val expand = row.optJSONObject("expand") ?: continue
+                val groupId = common.optString("group_id")
+                val bookId = expand.optString("book_id")
+                // 红果官方 App 分集评论流会混排本集评论（group_id == episode）与整剧点评（group_id == series）。
                 require(
-                    common.optString("group_id") == episode && expand.optString("book_id") == series
+                    bookId == series && (groupId == episode || groupId == series)
                 ) {
                     "评论剧集或分集不匹配"
                 }
                 if (common.optInt("status", -1) != 1) continue
                 val id = row.optString("comment_id")
                 val content =
-                    common.optJSONObject("content")?.optString("text").orEmpty().trim().take(20000)
+                    common.optJSONObject("content")?.optString("text").orEmpty()
+                        .replace("\uFFFC", "")
+                        .trim()
+                        .take(20000)
                 if (id.isBlank() || id.length > 120 || content.isBlank() || !seen.add(id)) continue
                 val user = common.optJSONObject("user_info")?.optJSONObject("base_info")
                 val avatar =
@@ -70,6 +76,11 @@ class AppCommentPages {
                         .take(4096)
                         .takeIf { it.startsWith("https://") }
                         .orEmpty()
+                val rating =
+                    expand.optString("score").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+                        ?: 0.0
+                val scoreText = expand.optString("score_suffix_text").trim().take(80)
+                val isReview = groupId == series || rating > 0.0
                 items.put(
                     JSONObject()
                         .put("id", id)
@@ -82,7 +93,9 @@ class AppCommentPages {
                             row.optJSONObject("stat")?.optLong("digg_count", 0)?.coerceAtLeast(0)
                                 ?: 0,
                         )
-                        .put("rating", 0)
+                        .put("rating", rating)
+                        .put("isReview", isReview)
+                        .put("scoreText", scoreText)
                 )
             }
             return JSONObject()

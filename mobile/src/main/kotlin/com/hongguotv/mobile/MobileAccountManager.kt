@@ -74,6 +74,9 @@ internal class MobileAccountManager(
     private var loginAttempt = 0L
     private var online = ReservationStream()
     private var pending = ReservationStream()
+    private val pendingReserveIds = mutableSetOf<String>()
+    private val acceptedReservations = LinkedHashMap<String, CloudReservation>()
+    private val recentUnreservedUntil = mutableMapOf<String, Long>()
     private val uploads = Executors.newSingleThreadExecutor { Thread(it, "hg-mobile-progress").apply { isDaemon = true } }
     private val latest = object : LinkedHashMap<String, CloudProgress>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CloudProgress>?) = size > 120
@@ -142,6 +145,9 @@ internal class MobileAccountManager(
         history = emptyList()
         online = ReservationStream()
         pending = ReservationStream()
+        pendingReserveIds.clear()
+        acceptedReservations.clear()
+        recentUnreservedUntil.clear()
         reservationState = MobileReservationState()
         newlyOnlineIds = emptySet()
         latest.clear()
@@ -197,7 +203,7 @@ internal class MobileAccountManager(
                 if (hist != null) history = hist
                 online = nextOnline
                 pending = nextPending
-                val merged = (online.rows + pending.rows).distinctBy { it.series.id }
+                val merged = mergeReservations(online.rows, pending.rows)
                 profile?.id?.takeIf { it.isNotBlank() }?.let { owner ->
                     newlyOnlineIds = newlyOnlineIds + prefsStore.updateReservations(owner,
                         pending.rows.map { it.series.id }.toSet(), online.rows.map { it.series.id }.toSet())
@@ -219,7 +225,54 @@ internal class MobileAccountManager(
         else -> "部分同步失败，已保留未更新的记录"
     }
 
-    fun isCloudFavorite(seriesId: String) = favorites.any { it.series.id == seriesId }
+    private fun normalizeReservationKey(id: String) = id.removePrefix("reservation:").trim()
+
+    private fun pruneRecentUnreserved(nowMs: Long = System.currentTimeMillis()) {
+        recentUnreservedUntil.entries.removeAll { it.value <= nowMs }
+    }
+
+    private fun isRecentlyUnreserved(row: CloudReservation, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val seriesKey = normalizeReservationKey(row.series.id)
+        val itemKey = normalizeReservationKey(row.itemId)
+        val sExp = recentUnreservedUntil[seriesKey]
+        val iExp = if (itemKey.isNotEmpty()) recentUnreservedUntil[itemKey] else null
+        return (sExp != null && sExp > nowMs) || (iExp != null && iExp > nowMs)
+    }
+
+    private fun mergeReservations(onlineRows: List<CloudReservation>, pendingRows: List<CloudReservation>): List<CloudReservation> {
+        val nowMs = System.currentTimeMillis()
+        pruneRecentUnreserved(nowMs)
+        val serverOnline = onlineRows.filterNot { isRecentlyUnreserved(it, nowMs) }
+        val serverPending = pendingRows.filterNot { isRecentlyUnreserved(it, nowMs) }
+        val serverCombined = (serverOnline + serverPending)
+        // 若云端已真实返回新预约条目，则清理本地乐观占位；若已彻底消失，则清理取消保护期。
+        val returnedKeys = serverCombined.flatMap { row ->
+            listOf(normalizeReservationKey(row.series.id), normalizeReservationKey(row.itemId)).filter { it.isNotEmpty() }
+        }.toSet()
+        acceptedReservations.keys.removeAll { it in returnedKeys }
+        recentUnreservedUntil.keys.removeAll { it !in returnedKeys }
+        val optimistic = acceptedReservations.values.filterNot { row ->
+            isRecentlyUnreserved(row, nowMs) || serverCombined.any { CloudAccountClient.reservationMatches(it, row.series.id) }
+        }
+        return (serverOnline + optimistic + serverPending).distinctBy { normalizeReservationKey(it.series.id) }
+    }
+
+    fun isReserved(seriesId: String): Boolean {
+        if (!signedIn) return false
+        val key = normalizeReservationKey(seriesId)
+        if (key.isEmpty()) return false
+        if (key in acceptedReservations) return true
+        return reservationState.rows.any { CloudAccountClient.reservationMatches(it, key) }
+    }
+
+    fun isReserving(seriesId: String): Boolean = normalizeReservationKey(seriesId) in pendingReserveIds
+
+    fun reservationLabel(work: RelatedWork): String = when {
+        !signedIn -> "登录后预约"
+        isReserved(work.series.id) -> "已预约"
+        isReserving(work.series.id) -> "预约中…"
+        else -> "预约"
+    }
 
     private fun <T> submit(action: (AccountCredentials) -> T, callback: (Result<T>) -> Unit) {
         val creds = credentials ?: return callback(Result.failure(IllegalStateException("请先登录红果账号")))
@@ -230,6 +283,8 @@ internal class MobileAccountManager(
             main.post { if (token == epoch && credentials === creds) callback(result) }
         }
     }
+
+    fun isCloudFavorite(seriesId: String) = favorites.any { it.series.id == seriesId }
 
     fun toggleFavorite(series: Series, onResult: (Boolean, String) -> Unit) {
         if (!signedIn) {
@@ -247,9 +302,31 @@ internal class MobileAccountManager(
             return
         }
         val add = !isCloudFavorite(series.id)
-        submit({ client.setFavorite(it, series.id, add); client.favorites(it) }) { result ->
-            result.onSuccess {
-                favorites = it
+        submit({ creds ->
+            client.setFavorite(creds, series.id, add)
+            // 云端收藏存在最终一致性延迟，最多回读两次确认生效。
+            var latestRows = runCatching { client.favorites(creds) }.getOrNull()
+            if (latestRows == null || latestRows.any { it.series.id == series.id } != add) {
+                Thread.sleep(750)
+                latestRows = runCatching { client.favorites(creds) }.getOrNull() ?: latestRows
+            }
+            latestRows
+        }) { result ->
+            result.onSuccess { rows ->
+                if (rows != null) {
+                    val confirmed = rows.any { it.series.id == series.id } == add
+                    favorites = if (confirmed) rows else if (add) {
+                        (listOf(CloudFavorite(series, System.currentTimeMillis())) + rows).distinctBy { it.series.id }
+                    } else {
+                        rows.filterNot { it.series.id == series.id }
+                    }
+                } else {
+                    favorites = if (add) {
+                        (listOf(CloudFavorite(series, System.currentTimeMillis())) + favorites).distinctBy { it.series.id }
+                    } else {
+                        favorites.filterNot { it.series.id == series.id }
+                    }
+                }
                 onChanged?.invoke()
                 onResult(add, if (add) "已加入云端追剧" else "已移出云端追剧")
             }.onFailure { onResult(!add, "操作失败，请重试") }
@@ -257,22 +334,111 @@ internal class MobileAccountManager(
     }
 
     fun reserveWork(work: RelatedWork, onResult: (Result<String>) -> Unit) {
-        submit({ client.reserve(it, work) }) { result ->
-            result.onSuccess { refreshCloud(silent = true) }
+        val key = normalizeReservationKey(work.series.id)
+        if (!signedIn) {
+            onResult(Result.failure(IllegalStateException("请先登录红果账号")))
+            return
+        }
+        if (isReserved(key)) {
+            onResult(Result.success("《${work.series.title}》已预约，上线后自动提醒"))
+            return
+        }
+        if (key in pendingReserveIds) {
+            onResult(Result.success("正在预约《${work.series.title}》，请稍候"))
+            return
+        }
+        pendingReserveIds += key
+        onChanged?.invoke()
+        submit({ creds ->
+            client.reserve(creds, work)
+            var page: ReservationPage? = null
+            for (attempt in 0..1) {
+                if (attempt > 0) Thread.sleep(750)
+                page = runCatching { client.reservationsPage(creds, online = false, offset = 0, limit = 30) }.getOrNull() ?: page
+                if (page != null && page.rows.any { CloudAccountClient.reservationMatches(it, key) }) break
+            }
+            page
+        }) { result ->
+            pendingReserveIds -= key
+            result.onSuccess { page ->
+                recentUnreservedUntil.remove(key)
+                if (page != null) pending = ReservationStream().accept(page, false)
+                val confirmed = page?.rows.orEmpty().any { CloudAccountClient.reservationMatches(it, key) }
+                if (!confirmed) {
+                    acceptedReservations[key] = CloudReservation(
+                        series = work.series.copy(badge = "待上线"),
+                        online = false,
+                        publishAt = 0L,
+                        publishText = "待上线 · 已预约",
+                        itemId = key,
+                        itemType = 3,
+                    )
+                } else {
+                    acceptedReservations.remove(key)
+                }
+                val merged = mergeReservations(online.rows, pending.rows)
+                reservationState = MobileReservationState(
+                    rows = merged,
+                    loading = false,
+                    loaded = true,
+                    hasMore = online.more || pending.more,
+                    message = if (merged.isEmpty()) "暂无预约记录" else "已加载 ${merged.size} 部预约作品",
+                )
+            }
+            onChanged?.invoke()
             onResult(result.map { "已成功预约《${work.series.title}》上线提醒" })
         }
     }
 
     fun unreserveSeries(series: Series, onResult: (Result<String>) -> Unit) {
-        submit({ client.unreserve(it, series.id) }) { result ->
-            result.onSuccess {
-                fun ReservationStream.without() = copy(rows = rows.filterNot { it.series.id == series.id })
-                online = online.without()
-                pending = pending.without()
-                newlyOnlineIds = newlyOnlineIds - series.id
+        val cleanSeries = normalizeReservationKey(series.id)
+        val existing = (online.rows + pending.rows + reservationState.rows)
+            .firstOrNull { CloudAccountClient.reservationMatches(it, series.id) }
+        val itemId = existing?.itemId?.takeIf { it.matches(Regex("[0-9]{1,19}")) }.orEmpty()
+        val itemType = existing?.itemType?.takeIf { it > 0 } ?: 3
+        val primaryId = itemId.ifEmpty { series.id }
+        val alternateId = if (itemId.isNotEmpty() && itemId != cleanSeries) cleanSeries else ""
+        submit({ creds ->
+            client.unreserve(creds, primaryId, itemType)
+            fun fetchBoth() =
+                runCatching { client.reservationsPage(creds, online = true, offset = 0, limit = 30) }.getOrNull() to
+                    runCatching { client.reservationsPage(creds, online = false, offset = 0, limit = 30) }.getOrNull()
+            fun stillPresent(pages: Pair<ReservationPage?, ReservationPage?>): Boolean {
+                val all = pages.first?.rows.orEmpty() + pages.second?.rows.orEmpty()
+                return all.any { row ->
+                    CloudAccountClient.reservationMatches(row, series.id) ||
+                        (itemId.isNotEmpty() && CloudAccountClient.reservationMatches(row, itemId))
+                }
+            }
+            var pages = fetchBoth()
+            if (stillPresent(pages)) {
+                if (alternateId.isNotEmpty()) runCatching { client.unreserve(creds, alternateId, 3) }
+                Thread.sleep(750)
+                pages = fetchBoth()
+            }
+            pages
+        }) { result ->
+            result.onSuccess { (nextOnlinePage, nextPendingPage) ->
+                val expireAt = System.currentTimeMillis() + 15_000L
+                if (cleanSeries.isNotEmpty()) recentUnreservedUntil[cleanSeries] = expireAt
+                if (itemId.isNotEmpty()) recentUnreservedUntil[itemId] = expireAt
+                acceptedReservations.remove(cleanSeries)
+                if (itemId.isNotEmpty()) acceptedReservations.remove(itemId)
+                if (nextOnlinePage != null) online = ReservationStream().accept(nextOnlinePage, false)
+                else online = online.copy(rows = online.rows.filterNot { CloudAccountClient.reservationMatches(it, series.id) })
+                if (nextPendingPage != null) pending = ReservationStream().accept(nextPendingPage, false)
+                else pending = pending.copy(rows = pending.rows.filterNot { CloudAccountClient.reservationMatches(it, series.id) })
+                newlyOnlineIds = newlyOnlineIds - series.id - cleanSeries
                 profile?.id?.let { prefsStore.forgetReservation(it, series.id) }
-                reservationState = reservationState.copy(rows = reservationState.rows.filterNot { it.series.id == series.id })
-                refreshCloud(silent = true)
+                val merged = mergeReservations(online.rows, pending.rows)
+                reservationState = MobileReservationState(
+                    rows = merged,
+                    loading = false,
+                    loaded = true,
+                    hasMore = online.more || pending.more,
+                    message = if (merged.isEmpty()) "暂无预约记录" else "已加载 ${merged.size} 部预约作品",
+                )
+                onChanged?.invoke()
             }
             onResult(result.map { "已取消预约《${series.title}》" })
         }

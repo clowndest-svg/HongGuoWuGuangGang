@@ -110,6 +110,9 @@ export interface CommentItem {
   content: string;
   created: number;
   likes: number;
+  rating?: number;
+  scoreText?: string;
+  isReview?: boolean;
 }
 
 export interface SeriesOverrideConfig {
@@ -131,6 +134,8 @@ export interface CloudReservationItem {
   online: boolean;
   publishAt: number;
   publishText: string;
+  itemId?: string;
+  itemType?: number;
 }
 
 export interface HistoryRecord {
@@ -337,6 +342,8 @@ class BridgeClient {
 
   getComments(seriesId: string, episodeId: string) {
     return this.request<{
+      rating?: number;
+      ratingCount?: number;
       reviews: { items: CommentItem[]; total: number };
       comments: { items: CommentItem[]; total: number };
     }>(`/api/comments?seriesId=${encodeURIComponent(seriesId)}&episodeId=${encodeURIComponent(episodeId)}`);
@@ -421,6 +428,10 @@ class BridgeClient {
       history: Array<{ series: SeriesItem; episodeIndex: number; episodeId: string; positionMs: number; updatedAt: number }>;
       reservations: CloudReservationItem[];
       onlineOffset: number; pendingOffset: number; partial: boolean;
+      favoritesOk?: boolean;
+      historyOk?: boolean;
+      onlineReservationsOk?: boolean;
+      pendingReservationsOk?: boolean;
       reservationsHasMore: boolean;
       newlyOnlineIds: string[];
     }>('/api/account/cloud');
@@ -433,23 +444,32 @@ class BridgeClient {
   }
 
   toggleFavorite(series: SeriesItem, add: boolean) {
-    return this.request('/api/account/favorite', {
+    return this.request<{ ok: boolean; confirmed?: boolean; favorites?: SeriesItem[] }>('/api/account/favorite', {
       method: 'POST',
       body: JSON.stringify({ series, add }),
     });
   }
 
   reserve(work: RelatedWorkItem) {
-    return this.request('/api/account/reserve', {
+    return this.request<{
+      ok: boolean;
+      confirmed?: boolean;
+      seriesId?: string;
+      pendingReservations?: CloudReservationItem[];
+    }>('/api/account/reserve', {
       method: 'POST',
       body: JSON.stringify({ work }),
     });
   }
 
-  unreserve(seriesId: string) {
-    return this.request('/api/account/unreserve', {
+  unreserve(seriesId: string, itemId?: string, itemType?: number) {
+    return this.request<{ ok: boolean; confirmed?: boolean; seriesId?: string }>('/api/account/unreserve', {
       method: 'POST',
-      body: JSON.stringify({ seriesId }),
+      body: JSON.stringify({
+        seriesId,
+        ...(itemId ? { itemId } : {}),
+        ...(itemType ? { itemType } : {}),
+      }),
     });
   }
 

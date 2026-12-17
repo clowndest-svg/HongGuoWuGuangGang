@@ -302,6 +302,10 @@ internal class AccountApi(
                 "reservationsHasMore" to hasMore,
                 "onlineOffset" to online?.rows.orEmpty().size, "pendingOffset" to pending?.rows.orEmpty().size,
                 "partial" to (favs == null || hist == null || online == null || pending == null),
+                "favoritesOk" to (favs != null),
+                "historyOk" to (hist != null),
+                "onlineReservationsOk" to (online != null),
+                "pendingReservationsOk" to (pending != null),
                 "newlyOnlineIds" to JSONArray(),
             )
         } catch (e: InterruptedException) {
@@ -333,11 +337,24 @@ internal class AccountApi(
         val creds = credentials()
         if (creds == null) {
             local.set("localFavorites", s.id, if (add) s.toJson() else null)
-        } else {
-            client.setFavorite(creds, s.id, add)
-            verifyOwner(creds)
+            return json("ok" to true, "confirmed" to true)
         }
-        return json("ok" to true)
+        client.setFavorite(creds, s.id, add)
+        // 云端收藏列表存在最终一致性延迟，回读确认最多等待一次退避重试。
+        var rows: List<com.hongguotv.core.CloudFavorite>? = null
+        var confirmed = false
+        for (attempt in 0..1) {
+            if (attempt > 0) Thread.sleep(750)
+            rows = runCatching { client.favorites(creds) }.getOrNull() ?: rows
+            if (rows != null && rows.any { it.series.id == s.id } == add) {
+                confirmed = true
+                break
+            }
+        }
+        verifyOwner(creds)
+        return json("ok" to true, "confirmed" to confirmed).apply {
+            if (rows != null) put("favorites", JSONArray(rows.map { it.series.toJson() }))
+        }
     }
 
     fun reserve(body: JSONObject): JSONObject {
@@ -351,15 +368,58 @@ internal class AccountApi(
             rawTag = w.optString("rawTag"),
         )
         client.reserve(creds, work)
+        // 预约写入后做有界回读确认，避免前端立刻刷新读到旧列表导致新预约不可见。
+        var pending: com.hongguotv.core.ReservationPage? = null
+        var confirmed = false
+        for (attempt in 0..1) {
+            if (attempt > 0) Thread.sleep(750)
+            pending = runCatching { client.reservationsPage(creds, online = false, offset = 0, limit = 30) }.getOrNull() ?: pending
+            if (pending != null && pending.rows.any { CloudAccountClient.reservationMatches(it, work.series.id) }) {
+                confirmed = true
+                break
+            }
+        }
         verifyOwner(creds)
-        return json("ok" to true)
+        return json("ok" to true, "confirmed" to confirmed, "seriesId" to work.series.id).apply {
+            if (pending != null) put("pendingReservations", JSONArray(pending.rows.map(::reservationJson)))
+        }
     }
 
     fun unreserve(body: JSONObject): JSONObject {
         val creds = credentials() ?: throw HttpFailure(401, "请先登录红果账号")
-        client.unreserve(creds, body.id("seriesId"))
+        val seriesId = body.reservationId("seriesId")
+        val cleanSeries = seriesId.removePrefix("reservation:")
+        val itemId = body.optString("itemId").trim().takeIf { it.matches(Regex("[0-9]{1,19}")) }.orEmpty()
+        val itemType = body.optInt("itemType", 3).takeIf { it > 0 } ?: 3
+        val primaryId = itemId.ifEmpty { seriesId }
+        val alternateId = if (itemId.isNotEmpty() && itemId != cleanSeries) cleanSeries else ""
+
+        client.unreserve(creds, primaryId, itemType)
+        // 回读待上线与已上线两个分组确认取消已生效；若存在外层 item_id 与 series_id 差异则补发一次兜底。
+        fun fetchBoth(): Pair<com.hongguotv.core.ReservationPage?, com.hongguotv.core.ReservationPage?> =
+            runCatching { client.reservationsPage(creds, online = false, offset = 0, limit = 30) }.getOrNull() to
+                runCatching { client.reservationsPage(creds, online = true, offset = 0, limit = 30) }.getOrNull()
+
+        fun stillPresent(pages: Pair<com.hongguotv.core.ReservationPage?, com.hongguotv.core.ReservationPage?>): Boolean {
+            val all = pages.first?.rows.orEmpty() + pages.second?.rows.orEmpty()
+            return all.any { row ->
+                CloudAccountClient.reservationMatches(row, seriesId) ||
+                    (itemId.isNotEmpty() && CloudAccountClient.reservationMatches(row, itemId))
+            }
+        }
+
+        var pages = fetchBoth()
+        var confirmed = (pages.first != null || pages.second != null) && !stillPresent(pages)
+        if (!confirmed) {
+            if (alternateId.isNotEmpty()) {
+                runCatching { client.unreserve(creds, alternateId, 3) }
+            }
+            Thread.sleep(750)
+            pages = fetchBoth()
+            confirmed = (pages.first != null || pages.second != null) && !stillPresent(pages)
+        }
         verifyOwner(creds)
-        return json("ok" to true)
+        return json("ok" to true, "confirmed" to confirmed, "seriesId" to seriesId)
     }
 
     fun progress(body: JSONObject): JSONObject {
@@ -400,6 +460,8 @@ internal class AccountApi(
         "online" to row.online,
         "publishAt" to row.publishAt,
         "publishText" to row.publishText,
+        "itemId" to row.itemId,
+        "itemType" to row.itemType,
     )
 
     override fun close() {

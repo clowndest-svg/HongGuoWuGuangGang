@@ -21,6 +21,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlaybackException
+import com.hongguotv.core.CommentEmojiText
 import com.hongguotv.core.ContentHttpException
 import com.hongguotv.core.PlaybackServiceBackoffException
 import com.hongguotv.core.PlaybackSourceException
@@ -973,7 +974,7 @@ internal class MobileDanmakuView @JvmOverloads constructor(
         while (cursor < items.size && items[cursor].timeMs <= positionMs + 100L) {
             val item = items[cursor++]
             if (item.timeMs < positionMs - 300L) continue
-            val clean = item.text.trim()
+            val clean = CommentEmojiText.replaceBracketEmojis(item.text.trim())
             if (clean.isEmpty() || recentTexts.containsKey(clean)) continue
             val tw = fillPaint.measureText(clean)
             val lane = (0 until lanes).firstOrNull { l ->
