@@ -38,6 +38,7 @@ internal class HomeFeedScreen(
     private val autoQualityDowngrade: Boolean = true,
     private val frameModeFor: (String) -> VideoFrameMode = { VideoFrameMode.FIT },
     private val limitedPreloading: Boolean = false,
+    private val comments: (Series, String, View) -> Unit = { _, _, _ -> },
 ) : LinearLayout(activity), Closeable {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newFixedThreadPool(2)
@@ -139,12 +140,13 @@ internal class HomeFeedScreen(
     private val title = label("发现下一部好剧", 25f)
     private val meta = label("随心看", 13f, TvVisual.accent)
     private val intro = label("左右换剧，当前作品自动连播。", 15f, TvStyle.muted)
-    private val status = label("正在准备热门作品…", 15f)
+    private val status = label("正在准备热门作品…", 15f, Color.WHITE)
     private val tag = label("热门发现", 12f, TvVisual.accent)
     private val info = LinearLayout(activity).apply { orientation = VERTICAL; gravity = Gravity.CENTER_VERTICAL }
     private val actions = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
     private val buttons = mutableListOf<TextView>()
     private val watchButton: TextView
+    private lateinit var commentsButton: TextView
     private lateinit var favoriteButton: TextView
     private val recommendButton: TextView
     private val comicButton: TextView
@@ -254,6 +256,7 @@ internal class HomeFeedScreen(
         info.addView(tag)
         status.gravity = Gravity.CENTER
         status.textSize = 12f
+        status.setTextColor(Color.WHITE)
         status.setPadding(dp(8), dp(6), dp(8), dp(6))
         status.background = TvStyle.shape(activity, Color.argb(215, 11, 15, 21))
         content.addView(stage, lp(0, -1).apply { weight = 1f })
@@ -281,6 +284,16 @@ internal class HomeFeedScreen(
         addView(carousel, lp(-1, 0).apply { weight = 1f })
         watchButton =
             button("播放全集") { openCurrent() }
+        commentsButton =
+            button("视频评论") {
+                state.current?.let { series ->
+                    state.userPaused = true
+                    playback.pause()
+                    remember(force = true)
+                    paintActions()
+                    comments(series, clip?.episodeId.orEmpty(), commentsButton)
+                }
+            }
         favoriteButton =
             button("账户收藏") {
                 state.current?.let {
@@ -300,7 +313,7 @@ internal class HomeFeedScreen(
                 related(it, relatedButton)
             }
         }
-        buttons += listOf(watchButton, favoriteButton, relatedButton)
+        buttons += listOf(watchButton, commentsButton, favoriteButton, relatedButton)
         buttons.forEachIndexed { index, b ->
             actions.addView(
                 b,
@@ -611,6 +624,7 @@ internal class HomeFeedScreen(
             }
         stage.contentDescription = "左右换剧，下键进入操作，确定$primaryAction"
         watchButton.isEnabled = state.current != null
+        commentsButton.isEnabled = state.current != null
         favoriteButton.isEnabled = state.current != null
         val relatedCount = state.current?.id?.let { relatedCounts[it] }
         relatedButton.isEnabled = state.current != null && relatedCount?.first != 0

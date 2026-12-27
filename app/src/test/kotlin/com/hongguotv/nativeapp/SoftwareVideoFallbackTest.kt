@@ -36,7 +36,7 @@ class SoftwareVideoFallbackTest {
         val listener = SoftwareVideoFallback(player, diagnostics) { recoveries++ }
     }
 
-    @Test fun sustainedHevcSoftwareDropsTriggerRecoveryButHardwareAndOtherCodecsDoNot() {
+    @Test fun sustainedSoftwareDropsTriggerRecoveryForHevcAndAvcButNotHardware() {
         val f = Fixture()
         f.listener.onDroppedVideoFrames(event(2000), 50, 2000)
         f.listener.onDroppedVideoFrames(event(4000), 50, 2000)
@@ -46,7 +46,18 @@ class SoftwareVideoFallbackTest {
         assertEquals(1, f.recoveries)
         f.diagnostics.videoDecoder = ActiveVideoDecoder("software.avc", false, true)
         f.mime = MimeTypes.VIDEO_H264
+        f.listener.onVideoDecoderInitialized(event(7000), "software.avc", 7000, 10)
         f.listener.onDroppedVideoFrames(event(8000), 50, 2000)
+        f.listener.onDroppedVideoFrames(event(10000), 50, 2000)
+        assertEquals(2, f.recoveries)
+    }
+
+    @Test fun internalDiscontinuityDoesNotResetSoftwareDropCounter() {
+        val f = Fixture()
+        val pos = Player.PositionInfo(null, 0, null, null, 0, 0, 0, -1, -1)
+        f.listener.onDroppedVideoFrames(event(2000), 50, 2000)
+        f.listener.onPositionDiscontinuity(event(2500), pos, pos, Player.DISCONTINUITY_REASON_INTERNAL)
+        f.listener.onDroppedVideoFrames(event(4000), 50, 2000)
         assertEquals(1, f.recoveries)
     }
 

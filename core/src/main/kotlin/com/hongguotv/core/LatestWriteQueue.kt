@@ -14,7 +14,9 @@ class LatestWriteQueue<K, V>(
     private val write: (Map<K, V>) -> Boolean,
     private val failed: () -> Unit = {},
 ) {
-    private val worker = Executors.newSingleThreadScheduledExecutor { task -> Thread(task, name) }
+    private val worker = Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, name).apply { isDaemon = true }
+    }
     private val pending = linkedMapOf<K, V>()
     private var scheduled: ScheduledFuture<*>? = null
     private var closed = false
@@ -24,6 +26,7 @@ class LatestWriteQueue<K, V>(
     fun submit(values: Map<K, V>) {
         check(!closed) { "Persistence queue is closed" }
         pending.putAll(values)
+        retries = 0
         if (scheduled == null) schedule(delayMillis)
     }
 
@@ -46,6 +49,7 @@ class LatestWriteQueue<K, V>(
             }
         if (batch.isEmpty()) return
         val success = runCatching { write(batch) }.getOrDefault(false)
+        var notifyFailed = false
         synchronized(this) {
             if (success) retries = 0
             else {
@@ -54,10 +58,11 @@ class LatestWriteQueue<K, V>(
                     if (!pending.containsKey(key)) pending[key] = value
                 }
                 retries++
-                failed()
+                notifyFailed = true
                 if (!closed && retries <= 2 && scheduled == null) schedule(1000)
             }
         }
+        if (notifyFailed) failed()
     }
 
     /** Nonblocking close: already queued writes finish; do not interrupt an in-flight commit. */

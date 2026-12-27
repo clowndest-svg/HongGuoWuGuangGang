@@ -98,13 +98,40 @@ export interface ScheduledComment {
   durationSec: number;
 }
 
+/** 弹幕去重键：优先服务端 id，id 为空时退回 timeMS + 规范化文本。 */
+export function danmakuDedupKey(item: { id?: string; timeMS: number; text: string }): string {
+  const id = (item.id || '').trim();
+  if (id) return `id:${id}`;
+  const cleanText = (item.text || '').replace(/\s+/g, ' ').trim();
+  return `t:${Math.round(item.timeMS)}:${cleanText}`;
+}
+
+/** 过滤已存在的弹幕条目（含空 id 退回键去重与同批次去重），返回可原地 push 的新增条目。 */
+export function filterNewDanmakuItems<T extends { id: string; text: string; timeMS: number }>(
+  existing: readonly T[],
+  incoming: readonly T[],
+): T[] {
+  const seen = new Set(existing.map(danmakuDedupKey));
+  const fresh: T[] = [];
+  for (const item of incoming) {
+    const key = danmakuDedupKey(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    fresh.push(item);
+  }
+  return fresh;
+}
+
 export class DanmakuLaneScheduler {
   private laneFreeAtMs: number[] = [];
   private recentTexts = new Map<string, number>();
+  private lastMediaMs = -Infinity;
+  private uidSeq = 0;
 
   reset(): void {
     this.laneFreeAtMs = [];
     this.recentTexts.clear();
+    this.lastMediaMs = -Infinity;
   }
 
   /**
@@ -120,6 +147,13 @@ export class DanmakuLaneScheduler {
   ): ScheduledComment | null {
     const clean = input.text.replace(/\s+/g, ' ').trim();
     if (!clean) return null;
+
+    // 检测到明显回退拖动时自动释放旧轨道与去重窗口，避免回退后弹幕卡死。
+    if (Number.isFinite(this.lastMediaMs) && mediaMs + 1000 < this.lastMediaMs) {
+      this.laneFreeAtMs = [];
+      this.recentTexts.clear();
+    }
+    this.lastMediaMs = mediaMs;
 
     // 清理过期的同文抑制记录
     for (const [key, expiresAt] of this.recentTexts.entries()) {
@@ -147,8 +181,9 @@ export class DanmakuLaneScheduler {
     this.laneFreeAtMs[freeLane] = mediaMs + occupyMs;
     this.recentTexts.set(clean, mediaMs + 5000);
 
+    const idPart = (input.id || '').trim() || 'dm';
     return {
-      uid: `${input.id}-${Math.round(mediaMs)}`,
+      uid: `${idPart}-${Math.round(mediaMs)}-${this.uidSeq++}`,
       text: clean,
       lane: freeLane,
       topPx: metrics.topOffsetPx + freeLane * metrics.lineHeightPx,

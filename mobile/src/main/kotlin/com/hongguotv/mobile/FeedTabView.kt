@@ -153,7 +153,7 @@ internal class FeedTabView(
             text = "正在为您挑选精彩短剧…"
             textSize = 15f
             gravity = Gravity.CENTER
-            setTextColor(MobileStyle.textSecondary)
+            setTextColor(MobileStyle.overlayTextSecondary)
         }
         reloadBtn = MobileStyle.button(activity, "重新加载", primary = true) {
             fillBudget = 2
@@ -512,7 +512,7 @@ internal class FeedTabView(
             }
             val avatarView = ImageView(activity).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                background = MobileStyle.roundedBg(MobileStyle.bgSurface, 22, activity, Color.WHITE, 1)
+                background = MobileStyle.roundedBg(MobileStyle.overlayBgSurface, 22, activity, Color.WHITE, 1)
                 clipToOutline = true
                 layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { bottomMargin = dp(18) }
             }

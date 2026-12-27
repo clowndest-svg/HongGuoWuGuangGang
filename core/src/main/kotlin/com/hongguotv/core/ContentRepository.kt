@@ -6,12 +6,15 @@ package com.hongguotv.core
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Callable
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.ConnectionPool
@@ -26,26 +29,94 @@ import org.json.JSONObject
 
 /** 站点 CDN 在重定向时下发 ttwid 并拦截无 Cookie 的后续请求，内存 Cookie 罐使其自动流转。 */
 class MemoryCookies : CookieJar {
-    private val store = ConcurrentHashMap<String, MutableList<Cookie>>()
+    private val lock = Any()
+    private val store = LinkedHashMap<String, MutableList<Cookie>>(16, 0.75f, true)
 
-    // RFC 语义：同名 + 同域 + 同路径的新 Cookie 替换旧值，而不是叠加。
-    private fun List<Cookie>.replacedBy(cookies: List<Cookie>) =
-        filter { kept ->
-                cookies.none {
-                    it.name == kept.name && it.domain == kept.domain && it.path == kept.path
-                }
+    private fun domainSuffixes(host: String): List<String> {
+        val normalized = host.lowercase(Locale.ROOT)
+        val out = ArrayList<String>(4)
+        var start = 0
+        while (start < normalized.length) {
+            out += normalized.substring(start)
+            val dot = normalized.indexOf('.', start)
+            if (dot < 0) break
+            start = dot + 1
+        }
+        return out
+    }
+
+    private fun pruneExpiredLocked(now: Long) {
+        val mapIter = store.entries.iterator()
+        while (mapIter.hasNext()) {
+            val list = mapIter.next().value
+            val iter = list.iterator()
+            while (iter.hasNext()) {
+                if (iter.next().expiresAt <= now) iter.remove()
             }
-            .toMutableList()
-            .also { it += cookies }
+            if (list.isEmpty()) mapIter.remove()
+        }
+    }
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         if (cookies.isEmpty()) return
-        store.compute(url.host) { _, kept -> kept.orEmpty().replacedBy(cookies) }
+        val now = System.currentTimeMillis()
+        synchronized(lock) {
+            for (cookie in cookies) {
+                val key = cookie.domain.lowercase(Locale.ROOT)
+                val bucket = store[key] ?: mutableListOf<Cookie>().also { store[key] = it }
+                val iter = bucket.iterator()
+                while (iter.hasNext()) {
+                    val existing = iter.next()
+                    if (existing.expiresAt <= now ||
+                        (existing.name == cookie.name &&
+                            existing.domain == cookie.domain &&
+                            existing.path == cookie.path)
+                    ) {
+                        iter.remove()
+                    }
+                }
+                if (cookie.expiresAt > now) {
+                    bucket += cookie
+                    while (bucket.size > MAX_COOKIES_PER_HOST) bucket.removeAt(0)
+                }
+                if (bucket.isEmpty()) store.remove(key)
+            }
+            if (store.size > MAX_HOSTS) {
+                pruneExpiredLocked(now)
+                val iter = store.entries.iterator()
+                while (store.size > MAX_HOSTS && iter.hasNext()) {
+                    iter.next()
+                    iter.remove()
+                }
+            }
+        }
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         val now = System.currentTimeMillis()
-        return store[url.host].orEmpty().filter { it.expiresAt > now }
+        val suffixes = domainSuffixes(url.host)
+        val matched = mutableListOf<Cookie>()
+        synchronized(lock) {
+            for (suffix in suffixes) {
+                val bucket = store[suffix] ?: continue
+                val iter = bucket.iterator()
+                while (iter.hasNext()) {
+                    val cookie = iter.next()
+                    if (cookie.expiresAt <= now) {
+                        iter.remove()
+                    } else if (cookie.matches(url)) {
+                        matched += cookie
+                    }
+                }
+                if (bucket.isEmpty()) store.remove(suffix)
+            }
+        }
+        return matched
+    }
+
+    companion object {
+        internal const val MAX_HOSTS = 64
+        internal const val MAX_COOKIES_PER_HOST = 50
     }
 }
 
@@ -440,7 +511,8 @@ constructor(
         playbackFailureGeneration++
     }
 
-    private fun router(url: String) = extractRouter(text(url)).getJSONObject("loaderData")
+    private fun router(url: String) =
+        extractRouter(text(url)).optJSONObject("loaderData") ?: throw IOException("页面数据结构已变化")
 
     private fun card(item: JSONObject): Series {
         val o = item.optJSONObject("video_data") ?: item
@@ -482,7 +554,10 @@ constructor(
     fun warmDiscovery(): FilteredDiscoveryPage = fetchFilteredDiscovery(DiscoverySelection(), null).also {
         warmDiscovery.put("default", it)
     }
-    fun warmDetail(id: String) { warmDetails.put(id, fetchDetail(id)) }
+    fun warmDetail(id: String) {
+        val detail = fetchDetail(id)
+        if (detail.series.title.isNotBlank()) warmDetails.put(id, detail)
+    }
     fun warmPlaybackSession() { playbackSession.profile(http) }
 
     @JvmOverloads
@@ -539,7 +614,9 @@ constructor(
     }
 
     private fun isWebBlocked(error: IOException): Boolean =
-        error is WebChallengeException || error.message == "页面没有内容数据"
+        error is WebChallengeException ||
+            (error is ContentHttpException && error.statusCode in setOf(403, 429, 444)) ||
+            error.message == "页面没有内容数据"
 
     private val webFallbackCursors = linkedMapOf<Pair<String, Int>, DiscoveryCursor>()
 
@@ -641,13 +718,32 @@ constructor(
         require(keyword.isNotBlank() && keyword.length <= 80 && page in 1..100)
         // The website search does not constrain content type. Never use it for comics.
         if (type == ContentType.COMIC) return appSearch(keyword, page, type)
+        var appFailure: IOException? = null
         try {
             val result = appSearch(keyword, page, type)
             if (result.items.isNotEmpty() || !result.hasMore) return result
-        } catch (e: Exception) {
-            if (e is SearchSessionExpiredException) throw e
-            /* Website fallback for short dramas only. */ }
-        return searchAll(keyword, page, type)
+        } catch (e: SearchSessionExpiredException) {
+            throw e
+        } catch (e: InterruptedIOException) {
+            throw e
+        } catch (e: IOException) {
+            RequestScope.ensureActive()
+            appFailure = e
+        }
+        RequestScope.ensureActive()
+        // 仅对短剧走官网一次兜底；若官网也返回 444，不再重复触发第二次 appSearch。
+        return try {
+            websiteSearch(keyword, page, type)
+        } catch (webError: ContentHttpException) {
+            if (webError.statusCode == 444) {
+                websiteSearchBlockedUntil = clock() + TimeUnit.MINUTES.toMillis(10)
+            }
+            appFailure?.let { if (it !== webError) webError.addSuppressed(it) }
+            throw webError
+        } catch (webError: IOException) {
+            appFailure?.let { if (it !== webError) webError.addSuppressed(it) }
+            throw webError
+        }
     }
 
     /** Anonymous first-party website suggestions; pinyin matching is provided by the server. */
@@ -660,7 +756,9 @@ constructor(
             text(
                 "$site/incent_resource/suggestion?app_id=8662&web_id=$suggestionWebId&query=${Signer.encode(clean)}&count=8"
             )
-        val rows = JSONObject(raw).optJSONArray("suggest_list") ?: throw IOException("搜索联想暂不可用")
+        val rows =
+            parseJsonObject(raw, "搜索联想响应格式异常").optJSONArray("suggest_list")
+                ?: throw IOException("搜索联想暂不可用")
         return rows
             .objects()
             .map {
@@ -874,7 +972,7 @@ constructor(
             )
             val body = text(signed.url, signed)
             if (body.isBlank()) throw EmptyProducerResponseException()
-            val rows = Producers.parse(JSONObject(body)).filterKeys { it in batch }
+            val rows = Producers.parse(parseJsonObject(body, "制作方信息响应格式异常")).filterKeys { it in batch }
             result.putAll(rows)
             synchronized(producerCredits) {
                 producerCredits.putAll(rows)
@@ -896,7 +994,7 @@ constructor(
     fun producerWorks(producer: Producer, page: Int = 1): ProducerPage {
         require(producer.name.isNotBlank() && producer.name.length <= 200 && page in 1..100)
         val (candidates, more) = try {
-            val raw = JSONObject(text("$site/api/search/result?query=${Signer.encode(producer.name)}&page=$page"))
+            val raw = parseJsonObject(text("$site/api/search/result?query=${Signer.encode(producer.name)}&page=$page"), "制作方作品检索响应格式异常")
             val rows = raw.optJSONArray("searchList") ?: throw IOException("制作方作品检索暂不可用，请稍后重试")
             if (raw.has("pageNum") && raw.optInt("pageNum") != page) throw IOException("作品页码不匹配，请重新打开")
             val parsed = valid(rows.objects().filter {
@@ -1065,18 +1163,29 @@ constructor(
     private fun fetchDetail(id: String, @Suppress("UNUSED_PARAMETER") parallelDirectory: Boolean = false): Detail {
         require(id.matches(Regex("[0-9]{1,30}")))
         // 主路径改为官方 App 原生接口并发拉取资料与完整分集，摆脱官网 /detail 的 __ac_nonce 拦截。
-        val metaFuture = ioPool.submit(Callable(RequestScope.fork { runCatching { appSeriesMeta(id) }.getOrNull() }))
+        // 使用独立子 RequestScope 与上限截止时间，确保元数据拉取超时时立即中止底层 HTTP 连接而不占满 ioPool。
+        val metaScope = RequestScope()
+        val metaDeadline = RequestScope.deadlineAtMost(System.nanoTime() + TimeUnit.SECONDS.toNanos(6))
+        val metaFuture = ioPool.submit(Callable(RequestScope.fork {
+            RequestScope.withDeadline(metaDeadline) {
+                metaScope.run { runCatching { appSeriesMeta(id) }.getOrNull() }
+            }
+        }))
         try {
             val episodes = directoryEpisodes(id, expectedCount = 0)
             val appMeta = try {
                 metaFuture.get(6, TimeUnit.SECONDS)
             } catch (e: ExecutionException) {
+                metaScope.cancel()
                 if (e.cause is InterruptedIOException) throw (e.cause as InterruptedIOException)
                 null
             } catch (_: InterruptedException) {
+                metaScope.cancel()
+                metaFuture.cancel(true)
                 Thread.currentThread().interrupt()
                 throw InterruptedIOException("请求已取消")
             } catch (_: Exception) {
+                metaScope.cancel()
                 metaFuture.cancel(true)
                 null
             }
@@ -1097,6 +1206,7 @@ constructor(
             }
             return Detail(finalSeries, episodes)
         } catch (directoryFailure: IOException) {
+            metaScope.cancel()
             metaFuture.cancel(true)
             if (directoryFailure is EpisodeDirectoryUnavailableException) throw directoryFailure
             RequestScope.ensureActive()
@@ -1115,7 +1225,10 @@ constructor(
                 throw directoryFailure
             }
         } finally {
-            if (!metaFuture.isDone) metaFuture.cancel(true)
+            if (!metaFuture.isDone) {
+                metaScope.cancel()
+                metaFuture.cancel(true)
+            }
         }
     }
 
@@ -1216,7 +1329,7 @@ constructor(
     fun rawVideoModel(id: String): List<Rendition> {
         require(id.matches(Regex("[0-9]{1,30}")))
         val entry = tabVideoModel(id, playbackSession.profile(http)) ?: return emptyList()
-        val model = entry.optJSONObject("video_model") ?: JSONObject(entry.str("video_model"))
+        val model = entry.optJSONObject("video_model") ?: parseJsonObject(entry.str("video_model"), "播放模型格式异常")
         return model.optJSONArray("video_list")?.objects().orEmpty().mapNotNull { row ->
             runCatching {
                 val meta = row.optJSONObject("video_meta") ?: return@runCatching null
@@ -1858,7 +1971,7 @@ constructor(
                     }
                     current
                 }
-        val model = entry.optJSONObject("video_model") ?: JSONObject(entry.str("video_model"))
+        val model = entry.optJSONObject("video_model") ?: parseJsonObject(entry.str("video_model"), "播放信息格式异常")
         if (cached != null && !speculative) resetPlaybackFailures()
         // The current model already carries plain media URLs, dimensions and CENC keys.
         // Only use the legacy fallback endpoint when this shape has no usable rendition.
@@ -2128,12 +2241,20 @@ constructor(
         }
     }
     companion object {
+        private val searchPoolId = AtomicInteger(0)
         private val searchPool = Executors.newFixedThreadPool(4) { r ->
-            Thread(r, "hg-core-search").apply { isDaemon = true }
+            Thread(r, "hg-core-search-${searchPoolId.incrementAndGet()}").apply { isDaemon = true }
         }
-        private val ioPool = Executors.newFixedThreadPool(4) { r ->
-            Thread(r, "hg-core-io").apply { isDaemon = true }
-        }
+        private val ioPoolId = AtomicInteger(0)
+        private val ioPool = ThreadPoolExecutor(
+            8,
+            8,
+            60L,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue(),
+        ) { r ->
+            Thread(r, "hg-core-io-${ioPoolId.incrementAndGet()}").apply { isDaemon = true }
+        }.apply { allowCoreThreadTimeOut(true) }
         @Volatile var deviceStore: PlayerDeviceStore? = null
         internal fun isWebChallengeHtml(html: String): Boolean =
             html.contains("_\$jsvmprt") || html.contains("__ac_nonce")
@@ -2163,7 +2284,7 @@ constructor(
                     '}',
                     ']' -> {
                         depth--
-                        if (depth == 0) return JSONObject(html.substring(first, i + 1))
+                        if (depth == 0) return parseJsonObject(html.substring(first, i + 1), "页面数据格式错误")
                     }
                 }
             }

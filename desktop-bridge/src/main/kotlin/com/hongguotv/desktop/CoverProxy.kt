@@ -10,6 +10,7 @@ import java.util.HexFormat
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -28,13 +29,16 @@ internal class CoverProxy(
     internal data class CachedCover(val contentType: String, val bytes: ByteArray)
 
     private val cacheDir = dataDir.resolve("cover-cache")
-    private val coverHttp = http.newBuilder()
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .callTimeout(15, TimeUnit.SECONDS)
-        .build()
+    internal val coverHttp: OkHttpClient = PublicAddressGuard.apply(
+        http.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .cookieJar(CookieJar.NO_COOKIES)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS),
+        baseDns = http.dns,
+    ).build()
 
     private val inFlight = ConcurrentHashMap<String, CompletableFuture<CachedCover>>()
     private val memLock = Any()
@@ -150,12 +154,16 @@ internal class CoverProxy(
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
                 .build()
             coverHttp.newCall(req).execute().use { resp ->
-                if (resp.code in 300..399) {
+                if (resp.code in setOf(301, 302, 303, 307, 308)) {
                     if (++redirects > 2) throw HttpFailure(502, "封面重定向次数过多", "COVER_REDIRECT")
                     val location = resp.header("Location").orEmpty()
                     val resolved = current.resolve(location)?.toString()
                         ?: throw HttpFailure(502, "封面重定向地址无效", "COVER_REDIRECT")
-                    current = validateUrl(resolved)
+                    val next = validateUrl(resolved)
+                    if (current.scheme == "https" && next.scheme != "https") {
+                        throw HttpFailure(502, "拒绝封面非安全降级重定向", "COVER_REDIRECT")
+                    }
+                    current = next
                     return@use
                 }
                 if (!resp.isSuccessful) {

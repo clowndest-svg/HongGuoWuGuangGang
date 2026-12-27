@@ -3,10 +3,13 @@ package com.hongguotv.nativeapp
 
 import android.content.Context
 import com.hongguotv.core.RequestScope
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
@@ -116,11 +119,34 @@ internal class RelayClient(
     private val token: String = "",
 ) {
     private val json = "application/json; charset=utf-8".toMediaType()
+    // 禁用自动重定向，防止 307/302 把 X-Relay-Token 或 POST 的 videoUrl/keyB64 重放至第三方源。
+    private val client: OkHttpClient =
+        http.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    private val baseUrl: HttpUrl? =
+        normalizeHost(host)?.let { normalized ->
+            val sep = normalized.lastIndexOf(':')
+            val hostname = normalized.substring(0, sep)
+            val port = normalized.substring(sep + 1).toInt()
+            runCatching {
+                HttpUrl.Builder()
+                    .scheme("http")
+                    .host(hostname)
+                    .port(port)
+                    .build()
+            }.getOrNull()
+        }
 
     /** 带默认端口补全的规范化地址；不合法返回 null（交由调用方提示）。 */
     companion object {
         const val DEFAULT_PORT = 46521
+        internal const val MAX_RESPONSE_BYTES = 64 * 1024L
         private val SHAPE = Regex("^([A-Za-z0-9.\\-]+):(\\d{2,5})$")
+        private val SESSION_ID = Regex("^[A-Za-z0-9_-]{1,128}$")
+
+        internal fun isValidSessionId(sessionId: String): Boolean = SESSION_ID.matches(sessionId)
 
         fun normalizeHost(raw: String): String? {
             val trimmed = raw.trim()
@@ -135,8 +161,64 @@ internal class RelayClient(
         }
     }
 
-    private fun request(path: String, method: String = "GET", body: JSONObject? = null): Request {
-        val builder = Request.Builder().url("http://$host$path")
+    private fun buildUrl(vararg segments: String): HttpUrl {
+        val root = baseUrl ?: throw IllegalArgumentException("无效的伴机地址")
+        val builder = root.newBuilder()
+        for (segment in segments) builder.addPathSegment(segment)
+        return builder.build()
+    }
+
+    internal fun validateHlsUrl(raw: String): String? {
+        val root = baseUrl ?: return null
+        if (raw.isBlank()) return null
+        val afterScheme = raw.substringAfter("://", "")
+        if (afterScheme.isEmpty()) return null
+        val authorityEnd = afterScheme.indexOfFirst { it == '/' || it == '?' || it == '#' }
+        val rawAuthority = if (authorityEnd >= 0) afterScheme.substring(0, authorityEnd) else afterScheme
+        if (rawAuthority.contains('@') || rawAuthority.contains('\\')) return null
+        val rawPath =
+            if (authorityEnd >= 0 && afterScheme[authorityEnd] == '/') {
+                afterScheme.substring(authorityEnd).substringBefore('?').substringBefore('#')
+            } else {
+                ""
+            }
+        if (!rawPath.startsWith("/hls/") || rawPath.contains('\\')) return null
+        if (rawPath.split('/').any { it == "." || it == ".." || it.contains("..") }) return null
+        val parsed = raw.toHttpUrlOrNull() ?: return null
+        if (parsed.scheme != "http" && parsed.scheme != "https") return null
+        if (parsed.encodedUsername.isNotEmpty() || parsed.encodedPassword.isNotEmpty()) return null
+        if (!parsed.host.equals(root.host, ignoreCase = true) || parsed.port != root.port) return null
+        if (!parsed.encodedPath.startsWith("/hls/")) return null
+        val segments = parsed.pathSegments
+        if (segments.size < 2 || segments.first() != "hls") return null
+        if (
+            segments.any { seg ->
+                seg.isEmpty() || seg == "." || seg == ".." ||
+                    seg.contains("..") || seg.contains('/') || seg.contains('\\')
+            }
+        ) return null
+        if (
+            parsed.encodedPathSegments.any { seg ->
+                seg.isEmpty() || seg == "." || seg == ".." ||
+                    seg.contains("..") || seg.contains("%2e", ignoreCase = true) ||
+                    seg.contains("%2f", ignoreCase = true) || seg.contains("%5c", ignoreCase = true)
+            }
+        ) return null
+        return parsed.toString()
+    }
+
+    private fun readBoundedBody(body: ResponseBody?): String? {
+        if (body == null) return null
+        if (body.contentLength() > MAX_RESPONSE_BYTES) return null
+        val source = body.source()
+        if (source.request(MAX_RESPONSE_BYTES + 1L)) return null
+        if (source.buffer.size > MAX_RESPONSE_BYTES) return null
+        val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+        return source.readString(charset)
+    }
+
+    private fun request(url: HttpUrl, method: String = "GET", body: JSONObject? = null): Request {
+        val builder = Request.Builder().url(url)
         if (token.isNotBlank()) builder.header("X-Relay-Token", token)
         when {
             body != null -> builder.post(body.toString().toRequestBody(json))
@@ -145,18 +227,19 @@ internal class RelayClient(
         return builder.build()
     }
 
-    private fun send(path: String, method: String = "GET", body: JSONObject? = null): JSONObject? =
+    private fun send(vararg pathSegments: String, method: String = "GET", body: JSONObject? = null): JSONObject? =
         try {
-            RequestScope.execute(http.newCall(request(path, method, body))) { response ->
+            val url = buildUrl(*pathSegments)
+            RequestScope.execute(client.newCall(request(url, method, body))) { response ->
                 if (response.code == 401) throw RelayException("伴机令牌不匹配，请在播放设置核对令牌")
                 if (!response.isSuccessful) {
                     android.util.Log.w(
                         "HongguoTV",
-                        "relay $method $path → HTTP ${response.code}",
+                        "relay $method ${url.encodedPath} → HTTP ${response.code}",
                     )
                     return@execute null
                 }
-                val text = response.body?.string() ?: return@execute null
+                val text = readBoundedBody(response.body) ?: return@execute null
                 if (text.isBlank()) null else JSONObject(text)
             }
         } catch (relayError: RelayException) {
@@ -168,7 +251,7 @@ internal class RelayClient(
         }
 
     /** GET /health：null = 不可达。 */
-    fun health(): JSONObject? = send("/health")
+    fun health(): JSONObject? = send("health")
 
     /**
      * POST /session：创建转码会话，返回 sessionId to hlsUrl。
@@ -178,7 +261,7 @@ internal class RelayClient(
     fun createSession(videoUrl: String, keyB64: String?, quality: String, owner: RelayRequest? = null): Pair<String, String>? {
         val payload = JSONObject().put("url", videoUrl).put("quality", quality)
         if (keyB64 != null) payload.put("keyB64", keyB64)
-        val longCall = http.newBuilder().callTimeout(20, TimeUnit.SECONDS)
+        val longCall = client.newBuilder().callTimeout(20, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
             .apply {
                 if (owner != null) addNetworkInterceptor { chain ->
@@ -189,8 +272,9 @@ internal class RelayClient(
 
         fun post(): Pair<Int, JSONObject?> =
             try {
-                RequestScope.execute(longCall.newCall(request("/session", body = payload))) { response ->
-                    val text = response.body?.string()
+                RequestScope.execute(longCall.newCall(request(buildUrl("session"), body = payload))) { response ->
+                    if (response.code == 401) return@execute 401 to null
+                    val text = readBoundedBody(response.body)
                     val parsed =
                         text?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
                     response.code to parsed
@@ -211,12 +295,17 @@ internal class RelayClient(
             }
             val sessionId = body.optString("sessionId")
             val hlsUrl = body.optString("hlsUrl")
-            if (sessionId.isBlank()) return null
-            if (hlsUrl.isBlank()) {
+            if (!isValidSessionId(sessionId)) {
+                android.util.Log.w("HongguoTV", "relay POST /session → invalid sessionId")
+                return null
+            }
+            val validatedHlsUrl = validateHlsUrl(hlsUrl)
+            if (validatedHlsUrl == null) {
+                android.util.Log.w("HongguoTV", "relay POST /session → invalid hlsUrl")
                 stopAsync(sessionId)
                 return null
             }
-            return sessionId to hlsUrl
+            return sessionId to validatedHlsUrl
         }
 
         RequestScope.ensureActive()
@@ -225,32 +314,45 @@ internal class RelayClient(
         if (code == 409) {
             // 快速重进场景：旧会话的异步 DELETE 可能尚未生效，主动停掉占用会话后重试一次。
             val busyId = body?.optString("sessionId").orEmpty()
-            if (busyId.isNotBlank()) {
+            if (isValidSessionId(busyId)) {
                 android.util.Log.w("HongguoTV", "relay session busy ($busyId), stopping and retrying")
                 stop(busyId)
                 val retry = post()
                 code = retry.first
                 body = retry.second
+            } else if (busyId.isNotBlank()) {
+                android.util.Log.w("HongguoTV", "relay 409 returned invalid sessionId")
             }
         }
         return materialize(code, body)
     }
 
-    fun seek(sessionId: String, offsetSec: Double): Boolean =
-        runCatching {
-            RequestScope.execute(http.newCall(request("/session/$sessionId/seek",
-                body = JSONObject().put("offsetSec", offsetSec)))) { it.isSuccessful }
+    fun seek(sessionId: String, offsetSec: Double): Boolean {
+        if (!isValidSessionId(sessionId)) return false
+        return runCatching {
+            RequestScope.execute(
+                client.newCall(
+                    request(
+                        buildUrl("session", sessionId, "seek"),
+                        body = JSONObject().put("offsetSec", offsetSec),
+                    )
+                )
+            ) { it.isSuccessful }
         }.getOrDefault(false)
+    }
 
     /** 清理不继承已取消的播放请求，且不依赖 Activity 销毁时关闭的线程池。 */
     fun stopAsync(sessionId: String) {
-        http.dispatcher.executorService.execute { stop(sessionId) }
+        if (!isValidSessionId(sessionId)) return
+        client.dispatcher.executorService.execute { stop(sessionId) }
     }
 
-    fun stop(sessionId: String): Boolean =
-        runCatching {
-            http.newCall(request("/session/$sessionId", method = "DELETE"))
+    fun stop(sessionId: String): Boolean {
+        if (!isValidSessionId(sessionId)) return false
+        return runCatching {
+            client.newCall(request(buildUrl("session", sessionId), method = "DELETE"))
                 .execute()
                 .use { it.isSuccessful }
         }.getOrDefault(false)
+    }
 }

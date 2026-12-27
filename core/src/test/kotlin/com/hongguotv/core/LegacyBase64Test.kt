@@ -12,6 +12,8 @@ class LegacyBase64Test {
         val binary = byteArrayOf(0xfb.toByte(), 0xff.toByte())
         assertArrayEquals(binary, decode64("-_8"))
         assertEquals("+/8=", binary.base64())
+        assertEquals("-_8", binary.base64UrlNoPad())
+        assertArrayEquals(binary, decode64(binary.base64UrlNoPad()))
         assertThrows(IllegalArgumentException::class.java) { decode64("a") }
     }
 }

@@ -13,9 +13,8 @@ internal class Signer(
     private val random: () -> Double = Math::random,
     // 官方 App 的 medusa 明文内嵌「进程 nonce」（每次冷启动随机生成一次）与
     // 「进程启动时间」；测试对拍时注入固定值与 oracle 对齐。
-    private val processNonce: String = java.util.Base64.getUrlEncoder()
-        .withoutPadding()
-        .encodeToString(ByteArray(18).also(java.security.SecureRandom()::nextBytes)),
+    private val processNonce: String =
+        ByteArray(18).also(java.security.SecureRandom()::nextBytes).base64UrlNoPad(),
     private val mobileV5: Boolean = false,
 ) {
     private val processStarted: Long = clock()

@@ -51,7 +51,7 @@ internal class ContinuousCatalogView(
     var onGridFocus: ((Boolean) -> Unit)? = null
     private val fullTitle = TextView(context).apply {
         textSize = 16f
-        setTextColor(Color.WHITE)
+        setTextColor(TvStyle.text)
         includeFontPadding = false
         setPadding(dp(6), dp(2), dp(6), dp(4))
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES

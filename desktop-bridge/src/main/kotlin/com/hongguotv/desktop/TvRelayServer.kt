@@ -4,16 +4,12 @@ package com.hongguotv.desktop
 import com.hongguotv.core.RemoteVideo
 import com.hongguotv.core.StreamInfo
 import com.sun.net.httpserver.HttpExchange
-import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.Closeable
-import java.io.IOException
 import java.net.Inet4Address
-import java.net.InetAddress
 import java.net.NetworkInterface
-import java.net.Proxy
-import java.net.UnknownHostException
+import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
@@ -127,14 +123,20 @@ internal class TvRelayServer(
     )
 
     private fun lanHosts(): List<String> = runCatching {
-        NetworkInterface.networkInterfaces().toList().asSequence()
+        val candidates = NetworkInterface.networkInterfaces().toList().asSequence()
             .filter { it.isUp && !it.isLoopback }
-            .flatMap { it.inetAddresses.toList().asSequence() }
-            .filterIsInstance<Inet4Address>()
-            .filter { it.isSiteLocalAddress }
-            .map { it.hostAddress }
-            .distinct()
+            .flatMap { nic ->
+                val name = nic.name.orEmpty()
+                val display = nic.displayName.orEmpty()
+                val virtual = nic.isVirtual
+                val pointToPoint = runCatching { nic.isPointToPoint }.getOrDefault(false)
+                nic.inetAddresses.toList().asSequence()
+                    .filterIsInstance<Inet4Address>()
+                    .filter { it.isSiteLocalAddress }
+                    .map { LanCandidate(it.hostAddress, name, display, virtual, pointToPoint) }
+            }
             .toList()
+        rankLanHosts(candidates)
     }.getOrDefault(emptyList())
 
     private fun handle(exchange: HttpExchange, owner: HttpEndpoint) {
@@ -198,34 +200,47 @@ internal class TvRelayServer(
         val key = body.optString("keyB64").takeIf(String::isNotBlank)?.let(Base64.getDecoder()::decode)
         require(key == null || key.size in setOf(16, 24, 32)) { "视频密钥长度无效" }
         val request = Request(url.toString(), body.optString("quality"), key?.let(Base64.getEncoder()::encodeToString))
+        var existingMatch: Session? = null
+        var busyId: String? = null
         val created = synchronized(this) {
             if (endpoint !== owner) throw HttpFailure(503, "中继已停止")
             pruneStaleSessionLocked()
-            session?.let { active ->
+            val active = session
+            if (active != null) {
                 if (request == active.request && active.output != null) {
                     active.touch()
-                    exchange.reply(connectionInfo(exchange, active))
+                    existingMatch = active
                 } else {
-                    exchange.reply(json("sessionId" to active.id, "error" to "中继正在使用", "code" to "RELAY_BUSY"), 409)
+                    busyId = active.id
                 }
-                return
+                null
+            } else {
+                lastFailure = null
+                Session(newToken(), request, makeVideo(StreamInfo(request.url, key, request.quality))).also { session = it }
             }
-            lastFailure = null
-            Session(newToken(), request, makeVideo(StreamInfo(request.url, key, request.quality))).also { session = it }
         }
+        existingMatch?.let {
+            exchange.reply(connectionInfo(exchange, it))
+            return
+        }
+        busyId?.let {
+            exchange.reply(json("sessionId" to it, "error" to "中继正在使用", "code" to "RELAY_BUSY"), 409)
+            return
+        }
+        val current = checkNotNull(created)
         try {
-            val source = created.source
+            val source = current.source
             source.prepare()
-            created.durationMs = source.durationMs()
+            current.durationMs = source.durationMs()
             source.transcodeReady()
             synchronized(this) {
-                if (session !== created) throw HttpFailure(404, "会话已关闭")
-                created.input = inputs.attach(source)
-                created.output = createHls(checkNotNull(created.input).url, 0.0, 0)
+                if (session !== current) throw HttpFailure(404, "会话已关闭")
+                current.input = inputs.attach(source)
+                current.output = createHls(checkNotNull(current.input).url, 0.0, 0)
             }
-            exchange.reply(connectionInfo(exchange, created))
+            exchange.reply(connectionInfo(exchange, current))
         } catch (failure: Exception) {
-            end(created.id)
+            end(current.id)
             throw failure
         }
     }
@@ -294,6 +309,8 @@ internal class TvRelayServer(
                 }
             } catch (_: NoSuchFileException) {
                 // 首个播放清单仍可能在 FFmpeg 的临时文件中。
+            } catch (_: FileSystemException) {
+                if (!playlist || System.nanoTime() >= deadline) throw HttpFailure(503, "播放清单正在更新")
             }
             if (!playlist) throw HttpFailure(404, "切片不存在")
             if (System.nanoTime() >= deadline) {
@@ -311,43 +328,61 @@ internal class TvRelayServer(
         stop()
     }
 
-    companion object {
-        /** TV 只能请求公网媒体，内部回环、局域网和链路本地服务不作为中继素材。 */
-        fun mediaHttp(http: OkHttpClient): OkHttpClient = http.newBuilder()
-            .proxy(Proxy.NO_PROXY)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .cookieJar(okhttp3.CookieJar.NO_COOKIES)
-            .addInterceptor { chain ->
-                val host = chain.request().url.host
-                if ((':' in host || host.all { it.isDigit() || it == '.' }) && !publicAddress(InetAddress.getByName(host)))
-                    throw IOException("不允许访问内部地址")
-                chain.proceed(chain.request())
-            }
-            .dns(object : Dns {
-                override fun lookup(hostname: String): List<InetAddress> =
-                    Dns.SYSTEM.lookup(hostname).filter(::publicAddress).ifEmpty {
-                        throw UnknownHostException("不允许访问内部地址")
-                    }
-            })
-            .addNetworkInterceptor { chain ->
-                val address = chain.connection()?.route()?.socketAddress?.address
-                if (address == null || !publicAddress(address)) throw IOException("不允许访问内部地址")
-                chain.proceed(chain.request())
-            }
-            .callTimeout(12, TimeUnit.SECONDS)
-            .build()
+    internal data class LanCandidate(
+        val address: String,
+        val name: String,
+        val displayName: String,
+        val virtual: Boolean = false,
+        val pointToPoint: Boolean = false,
+    )
 
-        private fun publicAddress(address: InetAddress): Boolean {
-            if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
-                address.isSiteLocalAddress || address.isMulticastAddress) return false
-            val bytes = address.address.map { it.toInt() and 255 }
-            return if (address is Inet4Address) {
-                bytes[0] !in setOf(0, 127) && bytes[0] < 224 &&
-                    !(bytes[0] == 100 && bytes[1] in 64..127) &&
-                    !(bytes[0] == 198 && bytes[1] in 18..19)
-            } else bytes[0] in 0x20..0x3f && !(bytes[0] == 0x20 && bytes[1] == 0x02)
+    companion object {
+        private val VIRTUAL_NIC_PATTERN = Regex(
+            """(^|[\s(_\-./])(vethernet|wsl\d*|hyper-v|docker|vmware|vmnet\d*|virtualbox|vbox|virtual|virbr\d*|veth|br-|podman|cni\d*|flannel|tailscale|zerotier|wireguard|wintun|utun\d*|tun\d*(?=$|[\s)_.\-/])|tap\d*(?=$|[\s)_.\-/])|openvpn|vpn|bluetooth|npcap|teredo|isatap|loopback|clash|mihomo)""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        internal fun isVirtualBridgeSubnet(ipv4: String): Boolean {
+            val parts = ipv4.split('.')
+            if (parts.size != 4) return false
+            val b0 = parts[0].toIntOrNull() ?: return false
+            val b1 = parts[1].toIntOrNull() ?: return false
+            return b0 == 172 && b1 in 17..31
         }
+
+        internal fun isVirtualNic(candidate: LanCandidate): Boolean =
+            candidate.virtual ||
+                candidate.pointToPoint ||
+                VIRTUAL_NIC_PATTERN.containsMatchIn(candidate.name) ||
+                VIRTUAL_NIC_PATTERN.containsMatchIn(candidate.displayName)
+
+        /** 物理 Wi-Fi/以太网局域网网卡优先，将 WSL/Hyper-V/Docker 虚拟网卡及 172.17-31.* 虚拟网桥降权后置。 */
+        internal fun rankLanHosts(candidates: List<LanCandidate>): List<String> =
+            candidates.withIndex()
+                .sortedWith(
+                    compareBy<IndexedValue<LanCandidate>>(
+                        { (_, c) ->
+                            when {
+                                isVirtualNic(c) -> 2
+                                isVirtualBridgeSubnet(c.address) -> 1
+                                else -> 0
+                            }
+                        },
+                        { (_, c) -> if (c.address.startsWith("192.168.")) 0 else 1 },
+                        { it.index },
+                    ),
+                )
+                .map { it.value.address }
+                .distinct()
+
+        /** TV 只能请求公网媒体，内部回环、局域网和链路本地服务不作为中继素材；使用无短 callTimeout 的流式客户端。 */
+        fun mediaHttp(http: OkHttpClient): OkHttpClient = PublicAddressGuard.apply(
+            streamingHttpClient(http)
+                .newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false),
+            baseDns = http.dns,
+        ).build()
 
         private val SESSION_IDLE_NS = TimeUnit.MINUTES.toNanos(5)
 

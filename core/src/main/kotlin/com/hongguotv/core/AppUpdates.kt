@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.core
 
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okio.ByteString.Companion.decodeBase64
@@ -19,7 +22,7 @@ data class AppUpdate(val versionCode: Long, val versionName: String, val minSdk:
     fun newerThan(installed: Long, sdk: Int) = versionCode > installed && minSdk <= sdk
     val downloadUrl get() = "$RELEASES/download/$tag/$fileName"
     companion object {
-        const val REPOSITORY = "N3urda/hongguoTV"
+        const val REPOSITORY = "clowndest-svg/HongGuoWuGuangGang"
         const val RELEASES = "https://github.com/$REPOSITORY/releases"
         const val MAX_APK_BYTES = 80L * 1024 * 1024
         fun parse(json: String, sdk: Int = 21): AppUpdate {
@@ -130,7 +133,9 @@ class AppUpdateRepository internal constructor(
         route,
     )
 
-    private val cancellation = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val cancellation = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "hg-update-cancel").apply { isDaemon = true }
+    }
     private val activeCalls = java.util.concurrent.ConcurrentHashMap.newKeySet<okhttp3.Call>()
     private val generation = java.util.concurrent.atomic.AtomicLong()
     private fun request(url: String) = Request.Builder().url(url).header("User-Agent", "HongguoTV-Updater")
@@ -184,7 +189,12 @@ class AppUpdateRepository internal constructor(
         // Snapshot before dispatch: a delayed cancellation must not cancel a new request.
         // Socket/TLS teardown can block, so never perform it on the UI thread.
         val calls = activeCalls.toList()
-        if (calls.isNotEmpty()) cancellation.execute { calls.forEach { it.cancel() } }
+        if (calls.isNotEmpty() && !cancellation.isShutdown) {
+            try {
+                cancellation.execute { calls.forEach { it.cancel() } }
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+            }
+        }
     }
     override fun close() {
         cancel()
@@ -194,24 +204,51 @@ class AppUpdateRepository internal constructor(
     }
 }
 
+/** 签名更新清单校验失败（不可重试、不可降级到未签名源）。 */
+class UpdateVerificationException(message: String, cause: Throwable? = null) :
+    IllegalArgumentException(message, cause)
+
 /** 有效期和发布内容一起签名，校验后才能选择安装包。 */
 object SignedUpdateEnvelope {
-    fun parseAndVerify(raw: String, publicKey: PublicKey, sdk: Int = 21,
-                       nowMs: Long = System.currentTimeMillis(), expectedPackageName: String = "com.hongguotv.xiaomi",
-                       minVersionCode: Long = 1L): AppUpdate {
-        val envelope = JSONObject(raw)
-        require(envelope.getInt("envelopeSchema") == 1)
-        val expires = envelope.getLong("expiresAt")
-        require(expires > nowMs) { "更新清单已过期" }
-        val payload = envelope.getString("payload")
-        val verifier = Signature.getInstance("SHA256withRSA")
-        verifier.initVerify(publicKey)
-        verifier.update("$payload|$expires".toByteArray(Charsets.UTF_8))
-        val sigBytes = envelope.getString("signature").decodeBase64()?.toByteArray()
-            ?: throw IllegalArgumentException("更新清单签名格式错误")
-        require(verifier.verify(sigBytes)) { "更新清单签名不匹配" }
-        require(JSONObject(payload).getString("packageName") == expectedPackageName)
-        return AppUpdate.parse(payload, sdk).also { require(it.versionCode >= minVersionCode) }
+    fun parseAndVerify(
+        raw: String,
+        publicKey: PublicKey,
+        sdk: Int = 21,
+        nowMs: Long = System.currentTimeMillis(),
+        expectedPackageName: String = "com.hongguotv.xiaomi",
+        minVersionCode: Long = 1L,
+    ): AppUpdate {
+        try {
+            val envelope = JSONObject(raw)
+            if (envelope.optInt("envelopeSchema", -1) != 1) {
+                throw UpdateVerificationException("更新清单格式不受支持")
+            }
+            if (!envelope.has("expiresAt") || envelope.isNull("expiresAt")) {
+                throw UpdateVerificationException("更新清单缺少有效期")
+            }
+            val expires = envelope.getLong("expiresAt")
+            if (expires <= nowMs) throw UpdateVerificationException("更新清单已过期")
+            val payload = envelope.getString("payload")
+            val signatureText = envelope.getString("signature")
+            val verifier = Signature.getInstance("SHA256withRSA")
+            verifier.initVerify(publicKey)
+            verifier.update("$payload|$expires".toByteArray(Charsets.UTF_8))
+            val sigBytes = signatureText.decodeBase64()?.toByteArray()
+                ?: throw UpdateVerificationException("更新清单签名格式错误")
+            if (!verifier.verify(sigBytes)) throw UpdateVerificationException("更新清单签名不匹配")
+            if (JSONObject(payload).optString("packageName") != expectedPackageName) {
+                throw UpdateVerificationException("更新清单包名不匹配")
+            }
+            val update = AppUpdate.parse(payload, sdk)
+            if (update.versionCode < minVersionCode) {
+                throw UpdateVerificationException("检测到版本回滚，已拒绝更新")
+            }
+            return update
+        } catch (e: UpdateVerificationException) {
+            throw e
+        } catch (e: Exception) {
+            throw UpdateVerificationException(e.message ?: "更新清单校验失败", e)
+        }
     }
 }
 
@@ -220,7 +257,7 @@ class SelfHostedUpdateSource(
     private val fallback: AppUpdateSource? = null,
     private val highWaterMark: () -> Long = { 1L },
     private val onAcceptedVersion: (Long) -> Unit = {},
-    host: String = "124.220.54.64",
+    host: String = DEFAULT_FALLBACK_HOST,
     port: Int = 80,
     basePath: String = "/hongguotv",
     private val sdk: Int = 21,
@@ -228,83 +265,248 @@ class SelfHostedUpdateSource(
     client: OkHttpClient? = null,
     private val useSelfHosted: () -> Boolean = { true },
     private val expectedPackageName: String = "com.hongguotv.xiaomi",
-    apkFileRegex: Regex = Regex("hongguotv-kotlin-[0-9][0-9A-Za-z.+-]{0,80}-android[568]\\.apk"),
+    private val apkFileRegex: Regex = Regex(
+        if (expectedPackageName == "com.hongguotv.mobile") {
+            "hongguotv-mobile-[0-9][0-9A-Za-z.+-]{0,80}-android[568]\\.apk"
+        } else {
+            "hongguotv-kotlin-[0-9][0-9A-Za-z.+-]{0,80}-android[568]\\.apk"
+        }
+    ),
+    primaryOrigin: String? = null,
+    origins: List<String>? = null,
 ) : AppUpdateSource {
-    private val origin = "http://$host:$port$basePath/"
-    private val http = (client?.newBuilder() ?: OkHttpClient.Builder())
+    private data class OriginSpec(
+        val scheme: String,
+        val host: String,
+        val port: Int,
+        val basePath: String,
+    ) {
+        val urlPrefix: String
+            get() {
+                val defaultPort = (scheme == "https" && port == 443) || (scheme == "http" && port == 80)
+                val authority = if (defaultPort) host else "$host:$port"
+                return "$scheme://$authority$basePath/"
+            }
+    }
+
+    private data class UpdateBinding(
+        val ref: java.lang.ref.WeakReference<AppUpdate>,
+        val primary: Boolean,
+        val origin: OriginSpec?,
+    )
+
+    private val cleanBasePath = basePath.trimEnd('/').ifEmpty { "/hongguotv" }
+    private val signedOrigins: List<OriginSpec> = resolveOrigins(host, port, cleanBasePath, primaryOrigin, origins)
+    internal val originUrls: List<String> get() = signedOrigins.map { it.urlPrefix }
+
+    private val http = (client?.newBuilder() ?: OkHttpClient.Builder().dns(ResilientDns.shared))
+        .cookieJar(CookieJar.NO_COOKIES)
         .dispatcher(okhttp3.Dispatcher())
         .connectionPool(okhttp3.ConnectionPool())
-        .followRedirects(false).followSslRedirects(false)
-        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).callTimeout(5, TimeUnit.MINUTES)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.MINUTES)
         .addNetworkInterceptor { chain ->
-            val url = chain.request().url
-            if (url.scheme != "http" || url.host != host || url.port != port || url.query != null ||
-                !(url.encodedPath == "$basePath/manifest.json" ||
-                    (url.encodedPath.startsWith("$basePath/") && apkFileRegex.matches(url.encodedPath.removePrefix("$basePath/")))))
-                throw IOException("更新下载地址不受支持")
+            if (!isAllowedUrl(chain.request().url)) throw IOException("更新下载地址不受支持")
             chain.proceed(chain.request())
-        }.build()
+        }
+        .build()
+
+    private val cancellation = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "hg-selfhosted-update-cancel").apply { isDaemon = true }
+    }
+    private val activeCalls = java.util.concurrent.ConcurrentHashMap.newKeySet<okhttp3.Call>()
     private val generation = java.util.concurrent.atomic.AtomicLong()
     // 弱引用允许旧页面释放元数据；按对象身份区分内容相同的不同来源。
-    private val bindings = mutableListOf<Pair<java.lang.ref.WeakReference<AppUpdate>, Boolean>>()
+    private val bindings = mutableListOf<UpdateBinding>()
 
-    private fun fetch(name: String, timeoutSeconds: Long): okhttp3.Response {
-        val call = http.newCall(Request.Builder().url(origin + name).header("Cache-Control", "no-cache").build())
+    internal fun isAllowedUrl(url: HttpUrl): Boolean =
+        url.query == null && signedOrigins.any { allowed ->
+            url.scheme == allowed.scheme &&
+                url.host.equals(allowed.host, ignoreCase = true) &&
+                url.port == allowed.port &&
+                (url.encodedPath == "${allowed.basePath}/manifest.json" ||
+                    (url.encodedPath.startsWith("${allowed.basePath}/") &&
+                        apkFileRegex.matches(url.encodedPath.removePrefix("${allowed.basePath}/"))))
+        }
+
+    private fun <T> withCall(
+        origin: OriginSpec,
+        name: String,
+        timeoutSeconds: Long,
+        ticket: Long,
+        action: (okhttp3.Response) -> T,
+    ): T {
+        if (ticket != generation.get() || Thread.currentThread().isInterrupted) throw IOException("更新已取消")
+        val call = http.newCall(
+            Request.Builder()
+                .url(origin.urlPrefix + name)
+                .header("User-Agent", "HongguoTV-Updater")
+                .header("Cache-Control", "no-cache")
+                .build()
+        )
         call.timeout().timeout(timeoutSeconds, TimeUnit.SECONDS)
-        val response = call.execute()
-        if (response.code == 200) return response
-        response.close()
-        throw IOException("更新源返回 HTTP ${response.code}")
+        activeCalls.add(call)
+        try {
+            if (ticket != generation.get() || Thread.currentThread().isInterrupted) {
+                call.cancel()
+                throw IOException("更新已取消")
+            }
+            return call.execute().use { response ->
+                if (ticket != generation.get() || Thread.currentThread().isInterrupted) throw IOException("更新已取消")
+                if (response.code != 200) throw IOException("更新源返回 HTTP ${response.code}")
+                action(response)
+            }
+        } finally {
+            activeCalls.remove(call)
+        }
     }
 
     override fun latest(): AppUpdate {
         val ticket = generation.get()
-        var primary = useSelfHosted()
-        val update = if (primary) try {
+        val primary = useSelfHosted()
+        var winningOrigin: OriginSpec? = null
+        val update = if (primary) {
             val key = publicKeyProvider() ?: throw IOException("无法读取签名证书")
-            fetch("manifest.json", 15L).use { response ->
-                val source = response.body!!.source()
-                if (source.request(131073L)) throw IOException("更新清单过大")
-                SignedUpdateEnvelope.parseAndVerify(source.readUtf8(), key, sdk, clock(),
-                    expectedPackageName = expectedPackageName, minVersionCode = highWaterMark())
+            var lastFailure: IOException? = null
+            var verified: AppUpdate? = null
+            for (origin in signedOrigins) {
+                if (ticket != generation.get() || Thread.currentThread().isInterrupted) {
+                    throw IOException("更新已取消")
+                }
+                try {
+                    verified = withCall(origin, "manifest.json", 15L, ticket) { response ->
+                        val source = response.body?.source() ?: throw IOException("更新清单为空")
+                        if (source.request(131073L)) throw IOException("更新清单过大")
+                        SignedUpdateEnvelope.parseAndVerify(
+                            raw = source.readUtf8(),
+                            publicKey = key,
+                            sdk = sdk,
+                            nowMs = clock(),
+                            expectedPackageName = expectedPackageName,
+                            minVersionCode = highWaterMark(),
+                        )
+                    }
+                    winningOrigin = origin
+                    break
+                } catch (verificationError: UpdateVerificationException) {
+                    // Fail-Closed：任何签名、有效期、包名、格式或回滚校验异常立即中止，绝不降级。
+                    throw verificationError
+                } catch (ioError: IOException) {
+                    if (ticket != generation.get() || Thread.currentThread().isInterrupted) {
+                        throw IOException("更新已取消", ioError)
+                    }
+                    lastFailure = ioError
+                }
             }
-        } catch (failure: Exception) {
-            if (ticket != generation.get() || Thread.currentThread().isInterrupted) throw IOException("更新已取消", failure)
-            primary = false
-            fallback?.latest() ?: throw failure
-        } else requireNotNull(fallback).latest()
+            // Fail-Closed：启用自建签名更新源时，绝不静默降级到未签名的 fallback。
+            verified ?: throw (lastFailure ?: IOException("更新源暂不可用，请稍后重试"))
+        } else {
+            (fallback ?: throw IOException("未配置备用更新源")).latest()
+        }
         synchronized(bindings) {
             if (ticket != generation.get() || Thread.currentThread().isInterrupted) throw IOException("更新已取消")
             if (primary) onAcceptedVersion(update.versionCode)
-            bindings.removeAll { it.first.get() == null }
-            bindings.add(java.lang.ref.WeakReference(update) to primary)
+            bindings.removeAll { it.ref.get() == null }
+            bindings.add(UpdateBinding(java.lang.ref.WeakReference(update), primary, winningOrigin))
         }
         return update
     }
 
     override fun download(update: AppUpdate, file: File, progress: (Int) -> Unit) {
-        val primary = synchronized(bindings) { bindings.lastOrNull { it.first.get() === update }?.second }
+        val binding = synchronized(bindings) { bindings.lastOrNull { it.ref.get() === update } }
             ?: throw IOException("请重新检查更新")
-        if (!primary) return requireNotNull(fallback).download(update, file, progress)
+        if (!binding.primary) return (fallback ?: throw IOException("未配置备用更新源")).download(update, file, progress)
         if (UpdateFiles.verify(file, update)) return
-        fetch(update.fileName, 300L).use { response ->
-            val body = response.body ?: throw IOException("安装包为空")
-            if (body.contentLength() >= 0 && body.contentLength() != update.size) throw IOException("安装包长度异常")
-            body.byteStream().use { UpdateFiles.receive(it, file, update, progress) }
+        val ticket = generation.get()
+        progress(0)
+        val orderedOrigins = buildList {
+            binding.origin?.let { add(it) }
+            signedOrigins.forEach { if (it != binding.origin) add(it) }
         }
+        var lastFailure: IOException? = null
+        for (origin in orderedOrigins) {
+            if (ticket != generation.get() || Thread.currentThread().isInterrupted) {
+                throw IOException("下载已取消")
+            }
+            try {
+                withCall(origin, update.fileName, 300L, ticket) { response ->
+                    val body = response.body ?: throw IOException("安装包为空")
+                    if (body.contentLength() >= 0 && body.contentLength() != update.size) {
+                        throw IOException("安装包长度异常")
+                    }
+                    body.byteStream().use { UpdateFiles.receive(it, file, update, progress) }
+                }
+                return
+            } catch (ioError: IOException) {
+                if (ticket != generation.get() || Thread.currentThread().isInterrupted) {
+                    throw IOException("下载已取消", ioError)
+                }
+                lastFailure = ioError
+            }
+        }
+        throw lastFailure ?: IOException("更新源暂不可用，请稍后重试")
     }
 
     override fun cancel() {
         generation.incrementAndGet()
-        http.dispatcher.cancelAll()
+        val calls = activeCalls.toList()
+        if (!cancellation.isShutdown) {
+            try {
+                cancellation.execute {
+                    calls.forEach { it.cancel() }
+                    http.dispatcher.cancelAll()
+                }
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+            }
+        }
         fallback?.cancel()
     }
 
     override fun close() {
         cancel()
         fallback?.close()
+        cancellation.shutdown()
         http.connectionPool.evictAll()
         http.dispatcher.executorService.shutdown()
         synchronized(bindings) { bindings.clear() }
+    }
+
+    companion object {
+        const val DEFAULT_PRIMARY_HOST = "scientificexploration.art"
+        const val DEFAULT_FALLBACK_HOST = "124.220.54.64"
+
+        private fun parseOrigin(raw: String, fallbackBasePath: String): OriginSpec {
+            val parsed = raw.trim().toHttpUrlOrNull()
+                ?: throw IllegalArgumentException("不支持的更新源地址: $raw")
+            require(parsed.scheme == "https" || parsed.scheme == "http") { "更新源仅支持 http/https" }
+            require(parsed.query == null && parsed.fragment == null) { "更新源不支持查询参数" }
+            val path = parsed.encodedPath.trimEnd('/').ifEmpty { fallbackBasePath }
+            return OriginSpec(parsed.scheme, parsed.host, parsed.port, path)
+        }
+
+        private fun resolveOrigins(
+            host: String,
+            port: Int,
+            cleanBasePath: String,
+            primaryOrigin: String?,
+            origins: List<String>?,
+        ): List<OriginSpec> {
+            if (origins != null) {
+                require(origins.isNotEmpty()) { "至少需要一个签名更新源" }
+                return origins.map { parseOrigin(it, cleanBasePath) }.distinct()
+            }
+            val fallbackSpec = OriginSpec("http", host, port, cleanBasePath)
+            if (primaryOrigin != null) {
+                return listOf(parseOrigin(primaryOrigin, cleanBasePath), fallbackSpec).distinct()
+            }
+            return if (host == DEFAULT_FALLBACK_HOST) {
+                listOf(OriginSpec("https", DEFAULT_PRIMARY_HOST, 443, cleanBasePath), fallbackSpec)
+            } else {
+                listOf(fallbackSpec)
+            }
+        }
     }
 }

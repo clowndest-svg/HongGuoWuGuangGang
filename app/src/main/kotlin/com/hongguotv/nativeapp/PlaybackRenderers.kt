@@ -20,16 +20,34 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 
+/** Android 6~11 老旧厂商 OMX（尤其 Amlogic .awesome）强制异步队列易引发帧抖动与音画脱轨，保持 Media3 默认策略（API 31+ 自动启用）。 */
 @UnstableApi
-internal fun shouldUseAsyncMediaCodecQueueing(sdk: Int): Boolean = sdk in 23..30
+internal fun shouldUseAsyncMediaCodecQueueing(@Suppress("UNUSED_PARAMETER") sdk: Int): Boolean = false
 
+/** Amlogic OMX 驱动与低内存 32 位受限设备统一屏蔽 KEY_OPERATING_RATE，防止 1080P/切倍速触发帧节奏错乱。 */
 @UnstableApi
-internal fun shouldSuppressOperatingRate(sdk: Int, constrained: Boolean, codecName: String?): Boolean =
-    sdk in 23..29 && (constrained || codecName?.startsWith("OMX.amlogic.", ignoreCase = true) == true)
+internal fun shouldSuppressOperatingRate(
+    @Suppress("UNUSED_PARAMETER") sdk: Int,
+    constrained: Boolean,
+    codecName: String?,
+): Boolean = constrained || codecName?.startsWith("OMX.amlogic.", ignoreCase = true) == true
 
+/** Amlogic 老式 OMX 跨分辨率复用易导致输出口卡死/脉冲卡顿，分辨率变更时强制干净重建。 */
+internal fun shouldAvoidAmlogicAdaptiveReuse(
+    codecName: String?,
+    oldWidth: Int,
+    oldHeight: Int,
+    newWidth: Int,
+    newHeight: Int,
+): Boolean =
+    codecName?.startsWith("OMX.amlogic.", ignoreCase = true) == true &&
+        oldWidth > 0 && oldHeight > 0 && newWidth > 0 && newHeight > 0 &&
+        (oldWidth != newWidth || oldHeight != newHeight)
+
+/** 仅 Android 5 需要 650ms 大音频缓冲防主线程停顿；Android 6+ 维持 250ms 标准低延迟缓冲避免 Amlogic HAL 音画滞后。 */
 @UnstableApi
-internal fun audioMinPcmBufferDurationUs(sdk: Int, constrained: Boolean): Int =
-    if (sdk <= 29 || constrained) 650_000 else 250_000
+internal fun audioMinPcmBufferDurationUs(sdk: Int, @Suppress("UNUSED_PARAMETER") constrained: Boolean): Int =
+    if (sdk <= 22) 650_000 else 250_000
 
 @UnstableApi
 internal fun playbackRenderers(
@@ -42,7 +60,6 @@ internal fun playbackRenderers(
         .setEnableDecoderFallback(true)
         .apply {
             if (shouldUseAsyncMediaCodecQueueing(Build.VERSION.SDK_INT)) {
-                // Android 6~10 避免同步 OMX IPC 阻塞 ExoPlayer 播放线程导致音频饿死与音画脱轨。
                 forceEnableMediaCodecAsynchronousQueueing()
             }
         }
@@ -116,7 +133,9 @@ private class PlaybackVideoRenderer(
         val mode = videoDecoderMode()
         val candidates = videoDecoderCandidates(
             super.getDecoderInfos(mediaCodecSelector, format, requiresSecureDecoder),
-            format, mode,
+            format,
+            mode,
+            allowHighResSoftwareFallback = false,
         )
         android.util.Log.i("HGPlayback", "videoCandidates mode=$mode mime=${format.sampleMimeType} " +
             "codecs=${format.codecs} size=${format.width}x${format.height} decoders=${candidates.joinToString { it.name }}")
@@ -129,12 +148,17 @@ private class PlaybackVideoRenderer(
         newFormat: Format,
     ): DecoderReuseEvaluation {
         val mode = videoDecoderMode()
+        val allowSoftware = mode == VideoDecoderMode.SOFTWARE_ONLY ||
+            newFormat.width <= 0 || newFormat.height <= 0 || minOf(newFormat.width, newFormat.height) <= 720
         val canUseDecoder = android.os.Looper.myLooper() !== android.os.Looper.getMainLooper() &&
             allowedVideoFormat(newFormat.sampleMimeType, newFormat.codecs) &&
-            (supportsSoftwareFormat(codecInfo, newFormat) ||
+            ((allowSoftware && supportsSoftwareFormat(codecInfo, newFormat)) ||
                 (!codecInfo.softwareOnly && mode != VideoDecoderMode.SOFTWARE_ONLY && (codecInfo.isFormatSupported(newFormat) ||
                 supportsCompatibleHevc(codecInfo, newFormat, mode))))
-        if (!canUseDecoder || initializedMode != null && initializedMode != mode) {
+        if (!canUseDecoder ||
+            (initializedMode != null && initializedMode != mode) ||
+            shouldAvoidAmlogicAdaptiveReuse(codecInfo.name, oldFormat.width, oldFormat.height, newFormat.width, newFormat.height)
+        ) {
             return DecoderReuseEvaluation(
                 codecInfo.name,
                 oldFormat,
@@ -168,13 +192,12 @@ private class PlaybackVideoRenderer(
     }
 }
 
+/** 仅在软解路径提前抽帧追赶；硬解交给 OMX/MediaCodec 自身时间戳与 DPB 重排节奏，避免 Amlogic 等解码器音画不同步。 */
 @UnstableApi
-internal fun lateThresholdToDropDecoderInputUs(mode: VideoDecoderMode, constrained: Boolean = false): Long =
-    when {
-        mode == VideoDecoderMode.SOFTWARE_ONLY -> 50_000L
-        constrained -> 140_000L
-        else -> 200_000L
-    }
+internal fun lateThresholdToDropDecoderInputUs(
+    mode: VideoDecoderMode,
+    @Suppress("UNUSED_PARAMETER") constrained: Boolean = false,
+): Long = if (mode == VideoDecoderMode.SOFTWARE_ONLY) 50_000L else C.TIME_UNSET
 
 @UnstableApi
 internal fun audioExtensionRendererMode(sdk: Int, legacyAudio: Boolean): Int =
@@ -216,7 +239,7 @@ private class PlaybackRenderers(
             .setMaxDroppedFramesToNotify(MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY)
         val lateThresholdUs = lateThresholdToDropDecoderInputUs(videoDecoderMode(), constrained)
         if (lateThresholdUs != C.TIME_UNSET) {
-            // 配合 MP4 GOP 非参考帧标记，仅在解码明显落后（如 1080P/高倍速峰值）时提前跳过可丢 B 帧防止雪崩脱轨。
+            // 仅在软解路径配合 MP4 GOP 非参考帧标记提前抽帧追赶；硬解不截断输入流。
             builder.experimentalSetLateThresholdToDropDecoderInputUs(lateThresholdUs)
         }
         out += PlaybackVideoRenderer(
@@ -227,14 +250,14 @@ private class PlaybackRenderers(
         )
     }
 
-    /** 为老旧电视与受限设备加大 AudioTrack PCM 缓冲，并统一走 Sonic 倍速处理器避开 HAL 变调漂移。 */
+    /** 仅 Android 5 保留 650ms AudioTrack 缓冲；Android 6+ 维持标准 250ms 低延迟缓冲，并统一关闭 Float 与 HAL 倍速走 Sonic 稳态变速。 */
     override fun buildAudioSink(
         context: Context,
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean,
     ): AudioSink? {
-        if (Build.VERSION.SDK_INT > 29 && !constrained) {
-            return super.buildAudioSink(context, enableFloatOutput, false)
+        if (Build.VERSION.SDK_INT > 22) {
+            return super.buildAudioSink(context, false, false)
         }
         return DefaultAudioSink.Builder(context)
             .setEnableFloatOutput(false)
@@ -242,7 +265,6 @@ private class PlaybackRenderers(
             .setAudioTrackBufferSizeProvider(
                 DefaultAudioTrackBufferSizeProvider.Builder()
                     .setMinPcmBufferDurationUs(audioMinPcmBufferDurationUs(Build.VERSION.SDK_INT, constrained))
-                    .setMaxPcmBufferDurationUs(1_000_000)
                     .build()
             )
             .build()

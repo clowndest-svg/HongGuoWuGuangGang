@@ -183,9 +183,10 @@ class TvSocialTest {
             )
             assertTrue(text.toString().contains("[未知表情]"))
 
-            val extended = emoji.render("太燃了[爱慕][爽][狗头][未知标签]", 32f) as android.text.Spanned
+            val extended = emoji.render("太燃了[爱慕][爽][狂笑][狗头][未知标签]", 32f) as android.text.Spanned
             assertEquals(1, extended.getSpans(0, extended.length, android.text.style.ImageSpan::class.java).size)
             assertTrue(extended.toString().contains("😍"))
+            assertTrue(extended.toString().contains("🤩"))
             assertTrue(extended.toString().contains("🐶"))
             assertTrue(extended.toString().contains("[未知标签]"))
 
@@ -201,6 +202,10 @@ class TvSocialTest {
             )
             val paint = android.graphics.Paint().apply { textSize = 24f }
             assertTrue(emoji.measureCanvasWidth("真好看[笑哭][爱慕]", paint, 28f) > 0f)
+            assertEquals(paint.measureText("纯文本弹幕快路径"), emoji.measureCanvasWidth("纯文本弹幕快路径", paint, 28f), 0.01f)
+            val canvas = android.graphics.Canvas(android.graphics.Bitmap.createBitmap(200, 60, android.graphics.Bitmap.Config.ARGB_8888))
+            emoji.drawCanvasText(canvas, "纯文本弹幕快路径", 0f, 30f, 28f, paint, paint, true)
+            emoji.drawCanvasText(canvas, "真好看[笑哭][爱慕]", 0f, 30f, 28f, paint, paint, true)
         } finally {
             controller.pause().stop().destroy()
         }
@@ -340,6 +345,287 @@ class TvSocialTest {
             assertNotSame(first, field.get(overlay))
             social.reset()
             assertTrue((field.get(overlay) as List<*>).isEmpty())
+        } finally {
+            social.destroy()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun explicitTargetCommentsSurviveForegroundTickAndRespectLightTheme() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val root = FrameLayout(activity)
+        val anchor = Button(activity).apply { text = "评论"; isFocusableInTouchMode = true }
+        root.addView(anchor)
+        activity.setContentView(root)
+        val reviewReads = mutableListOf<Pair<String, String>>()
+        val social = TvSocial(
+            activity,
+            { null },
+            { null },
+            readReviews = { seriesId, epId ->
+                synchronized(reviewReads) { reviewReads += seriesId to epId }
+                JSONObject().put(
+                    "reviews",
+                    JSONObject()
+                        .put("items", JSONArray().put(
+                            JSONObject()
+                                .put("id", "r1")
+                                .put("author", "剧迷")
+                                .put("content", "好看[赞]")
+                                .put("likes", 9)
+                        ))
+                        .put("total", 1)
+                        .put("hasMore", false)
+                        .put("nextCursor", ""),
+                )
+            },
+        )
+        try {
+            TvStyle.select(activity, TvStyle.themes.single { it.id == "light" })
+            social.foreground(true)
+            social.showComments(anchor, "series-88" to "")
+            flush(social)
+            // 让 500ms tick 连续触发多次，确认显式目标评论抽屉不会被误判 identity 变化而关闭。
+            ShadowLooper.idleMainLooper(1500, TimeUnit.MILLISECONDS)
+            val dialog = ShadowDialog.getLatestDialog()
+            assertTrue("显式目标评论抽屉在首页轮询期间必须保持打开", dialog.isShowing)
+            assertTrue(social.showing)
+            assertEquals(listOf("series-88" to "series-88"), reviewReads)
+            assertTrue(views(dialog.window!!.decorView).any { it.text.contains("精选剧评 1 条") })
+            val body = dialog.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+            val bg = body.background as android.graphics.drawable.GradientDrawable
+            assertEquals(TvStyle.background, bg.color!!.defaultColor)
+            dialog.dismiss()
+        } finally {
+            TvStyle.select(activity, TvStyle.themes.first())
+            social.destroy()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private fun fakePlayer(
+        playing: () -> Boolean = { true },
+        position: () -> Long = { 1_000L },
+        duration: () -> Long = { 60_000L },
+    ): androidx.media3.common.Player =
+        java.lang.reflect.Proxy.newProxyInstance(
+            androidx.media3.common.Player::class.java.classLoader,
+            arrayOf(androidx.media3.common.Player::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "isPlaying" -> playing()
+                "getCurrentPosition" -> position()
+                "getDuration" -> duration()
+                "getPlaybackParameters" -> androidx.media3.common.PlaybackParameters.DEFAULT
+                else -> when (method.returnType) {
+                    Boolean::class.javaPrimitiveType -> false
+                    Int::class.javaPrimitiveType -> 0
+                    Long::class.javaPrimitiveType -> 0L
+                    Float::class.javaPrimitiveType -> 0f
+                    Double::class.javaPrimitiveType -> 0.0
+                    else -> null
+                }
+            }
+        } as androidx.media3.common.Player
+
+    @Test
+    fun midPlaybackAttachStartsBulletViewWithoutTenSecondFreeze() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val playing = true
+        var pos = 1_000L
+        val player = fakePlayer({ playing }, { pos })
+        val social = TvSocial(activity, { player }, { null }, lowMemoryMode = true)
+        val root = FrameLayout(activity)
+        activity.setContentView(root)
+        try {
+            // Playback is already running before BulletView attaches (lastTickRunning becomes true).
+            social.foreground(true)
+            ShadowLooper.idleMainLooper()
+            val lastTickRunningField =
+                social.javaClass.getDeclaredField("lastTickRunning").apply { isAccessible = true }
+            assertTrue(lastTickRunningField.getBoolean(social))
+
+            // Attaching mid-playback must reset lastTickRunning and start BulletView immediately.
+            social.attach(root)
+            val overlay = root.getChildAt(0)
+            overlay.layout(0, 0, 960, 540)
+            val runningField =
+                overlay.javaClass.getDeclaredField("running").apply { isAccessible = true }
+            val setRunning = overlay.javaClass.getDeclaredMethod(
+                "setPlaybackRunning",
+                Boolean::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+            ).apply { isAccessible = true }
+            assertFalse("attach() must reset lastTickRunning before next tick", lastTickRunningField.getBoolean(social))
+            assertTrue("BulletView attached during active playback must be running immediately", runningField.getBoolean(overlay))
+
+            // Next 500ms tick syncs state cleanly while BulletView remains running.
+            pos = 1_500L
+            ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS)
+            assertTrue(lastTickRunningField.getBoolean(social))
+            assertTrue(runningField.getBoolean(overlay))
+
+            // setPlaybackRunning(true, forceRedraw = false) transitions false -> true and invalidates.
+            setRunning.invoke(overlay, false, false)
+            assertFalse(runningField.getBoolean(overlay))
+            val shadowOverlay = Shadows.shadowOf(overlay)
+            shadowOverlay.clearWasInvalidated()
+            setRunning.invoke(overlay, true, false)
+            assertTrue(runningField.getBoolean(overlay))
+            assertTrue("Transitioning running false->true must invalidate even when forceRedraw=false", shadowOverlay.wasInvalidated())
+
+            // Transient detach + re-attach while running must invalidate on onAttachedToWindow().
+            root.removeView(overlay)
+            shadowOverlay.clearWasInvalidated()
+            root.addView(overlay)
+            assertTrue("Re-attaching a running BulletView must invalidate", shadowOverlay.wasInvalidated())
+        } finally {
+            social.destroy()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun degenerateTimedCommentRangeGuardsAgainstInfinite500msLoop() {
+        // Direct window guard for non-advancing ranges at current cursor.
+        assertNull(
+            TimedCommentWindows.next(
+                listOf(JSONObject().put("startMS", 0L).put("nextMS", 0L)),
+                position = 1_000L,
+                duration = 90_000L,
+            )
+        )
+        assertNull(
+            TimedCommentWindows.next(
+                listOf(JSONObject().put("startMS", 30_000L).put("nextMS", 15_000L)),
+                position = 45_000L,
+                duration = 90_000L,
+            )
+        )
+        assertNull(
+            TimedCommentWindows.next(
+                listOf(
+                    JSONObject().put("startMS", 0L).put("nextMS", 30_000L),
+                    JSONObject().put("startMS", 30_000L).put("nextMS", 15_000L),
+                ),
+                position = 35_000L,
+                duration = 90_000L,
+            )
+        )
+
+        // End-to-end TvSocial.loadTimed guard: degenerate nextMS <= start triggers backoff instead of 500ms loop.
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val player = fakePlayer({ true }, { 1_000L }, { 90_000L })
+        val requests = java.util.concurrent.atomic.AtomicInteger(0)
+        val social = TvSocial(
+            activity,
+            { player },
+            { "123456" to "234567" },
+            readTimed = { _, _, start, _, _ ->
+                requests.incrementAndGet()
+                JSONObject()
+                    .put("startMS", start)
+                    .put("nextMS", start)
+                    .put("items", JSONArray())
+            },
+        )
+        try {
+            ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
+            social.foreground(true)
+            ShadowLooper.idleMainLooper()
+            flush(social)
+            assertEquals(1, requests.get())
+
+            val failedAtField = social.javaClass.getDeclaredField("failedAt").apply { isAccessible = true }
+            assertTrue("Degenerate range must set failedAt backoff", failedAtField.getLong(social) > 0L)
+            val pagesField = social.javaClass.getDeclaredField("pages").apply { isAccessible = true }
+            assertTrue("Degenerate page must not be cached in pages", (pagesField.get(social) as Map<*, *>).isEmpty())
+
+            // Advancing 5 seconds (10 ticks of 500ms) must NOT hammer the API again during backoff.
+            for (i in 0 until 10) {
+                ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS)
+            }
+            flush(social)
+            assertEquals("Degenerate range must not trigger 500ms retry storm", 1, requests.get())
+        } finally {
+            social.destroy()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun settingsResetsExplicitCommentDialogFlagAndEmptyStateSwitchPreservesFocus() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val root = FrameLayout(activity)
+        val anchor = Button(activity).apply { text = "评论"; isFocusableInTouchMode = true }
+        root.addView(anchor)
+        activity.setContentView(root)
+        val currentIdentity: Pair<String, String> = "123456" to "234567"
+        val social = TvSocial(
+            activity,
+            { null },
+            { currentIdentity },
+            readComments = { _, _, _ ->
+                JSONObject()
+                    .put("items", JSONArray())
+                    .put("total", 0)
+                    .put("hasMore", false)
+                    .put("nextCursor", "")
+            },
+            readReviews = { _, _ ->
+                JSONObject().put(
+                    "reviews",
+                    JSONObject()
+                        .put("items", JSONArray().put(
+                            JSONObject()
+                                .put("id", "rev-1")
+                                .put("author", "口碑观众")
+                                .put("content", "剧情紧凑")
+                                .put("likes", 5),
+                        ))
+                        .put("total", 1)
+                        .put("hasMore", false)
+                        .put("nextCursor", ""),
+                )
+            },
+        )
+        try {
+            val explicitField =
+                social.javaClass.getDeclaredField("explicitCommentDialog").apply { isAccessible = true }
+
+            // 1) Empty-state "切换到整剧剧评查看口碑 ›" transfers focus to the review tab instead of losing it.
+            social.showComments(anchor, "123456" to "234567")
+            flush(social)
+            assertTrue(explicitField.getBoolean(social))
+            val commentDialog = ShadowDialog.getLatestDialog()
+            val decor = commentDialog.window!!.decorView
+            val switchBtn = views(decor).single { it.text.toString().contains("切换到整剧剧评查看口碑") }
+            assertTrue(switchBtn.requestFocus())
+            assertTrue(switchBtn.hasFocus())
+            switchBtn.performClick()
+            flush(social)
+            val reviewTab = views(decor).single { it.text.toString() == "整剧剧评" }
+            assertTrue("Review tab must be selected after empty-state switch", reviewTab.isSelected)
+            assertTrue("D-Pad focus must transfer to review tab after empty-state button is removed", reviewTab.hasFocus())
+            assertTrue(views(decor).any { it.text.toString().contains("剧情紧凑") })
+
+            // 2) Opening settings() replaces the explicit comment dialog and resets explicitCommentDialog = false.
+            social.settings(anchor)
+            ShadowLooper.idleMainLooper()
+            assertFalse(
+                "settings() replacing an explicit comment dialog must reset explicitCommentDialog",
+                explicitField.getBoolean(social),
+            )
+            val settingsDialog = ShadowDialog.getLatestDialog()
+            assertTrue(settingsDialog.isShowing)
+            settingsDialog.dismiss()
+            ShadowLooper.idleMainLooper()
+            assertFalse(explicitField.getBoolean(social))
+            assertFalse(social.showing)
         } finally {
             social.destroy()
             controller.pause().stop().destroy()

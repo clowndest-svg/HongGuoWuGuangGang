@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { computed, ref, watch } from 'vue';
 import type { LiveManifestSummary, PortalAppItem } from '../types/portal';
 
-defineProps<{
+const props = defineProps<{
   app: PortalAppItem;
   manifests: Record<string, LiveManifestSummary>;
 }>();
@@ -9,12 +10,52 @@ defineProps<{
 const emit = defineEmits<{
   (e: 'open', appId: string): void;
 }>();
+
+const iconLoadFailed = ref(false);
+
+watch(
+  () => props.app.icon,
+  () => {
+    iconLoadFailed.value = false;
+  },
+);
+
+const appHref = computed(() => `#/app/${encodeURIComponent(props.app.id)}`);
+
+const iconFallbackChar = computed(() => {
+  const trimmed = props.app.name.trim();
+  return Array.from(trimmed)[0] ?? 'A';
+});
+
+function handleCardClick(event: MouseEvent) {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+    return;
+  }
+  event.preventDefault();
+  emit('open', props.app.id);
+}
 </script>
 
 <template>
-  <article class="app-card" tabindex="0" @click="emit('open', app.id)" @keydown.enter="emit('open', app.id)">
+  <a
+    :href="appHref"
+    class="app-card"
+    @click="handleCardClick"
+    @keydown.space.prevent="emit('open', app.id)"
+  >
     <div class="card-top">
-      <img :src="app.icon" :alt="app.name" class="app-icon" />
+      <img
+        v-if="!iconLoadFailed && Boolean(app.icon)"
+        :src="app.icon"
+        :alt="`${app.name} 图标`"
+        class="app-icon"
+        loading="lazy"
+        decoding="async"
+        @error="iconLoadFailed = true"
+      />
+      <div v-else class="app-icon app-icon-fallback" aria-hidden="true">
+        {{ iconFallbackChar }}
+      </div>
       <div class="card-head">
         <div class="title-row">
           <h3>{{ app.name }}</h3>
@@ -33,9 +74,9 @@ const emit = defineEmits<{
 
     <div class="card-foot">
       <span class="free-tag">最新版免费下载 · 含安装指引</span>
-      <span class="enter-link">进入 ›</span>
+      <span class="enter-link" aria-hidden="true">进入 ›</span>
     </div>
-  </article>
+  </a>
 </template>
 
 <style scoped>
@@ -48,11 +89,16 @@ const emit = defineEmits<{
   display: flex;
   flex-direction: column;
   gap: 12px;
-  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
 }
-.app-card:hover,
+.app-card:hover {
+  transform: translateY(-2px);
+  background: var(--bg-card-hover);
+  border-color: var(--border-accent);
+}
 .app-card:focus-visible {
-  outline: none;
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
   transform: translateY(-2px);
   background: var(--bg-card-hover);
   border-color: var(--border-accent);
@@ -69,6 +115,16 @@ const emit = defineEmits<{
   object-fit: cover;
   flex-shrink: 0;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+}
+.app-icon-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, var(--accent-soft), rgba(255, 255, 255, 0.08));
+  border: 1px solid var(--border-accent);
+  color: #ff9e9f;
+  font-size: 22px;
+  font-weight: 800;
 }
 .card-head {
   min-width: 0;

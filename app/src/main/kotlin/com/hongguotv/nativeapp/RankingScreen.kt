@@ -362,7 +362,6 @@ internal class RankingScreen(
                 resetHeaderOffset()
             }
         }
-        list.setSideEntry(nav[2])
         browser = list
         body.addView(list, params(-1, 0).apply { weight = 1f })
         list.show(

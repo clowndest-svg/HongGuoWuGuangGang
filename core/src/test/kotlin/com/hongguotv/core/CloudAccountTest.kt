@@ -62,19 +62,28 @@ class CloudAccountTest {
 
     @Test
     fun historyEmptyResponsesIdentifyTheFailingStageWithoutLeakingIdentity() {
-        for (failureStage in listOf("read_progress", "multi-detail")) {
-            val client = CloudAccountClient(http { request ->
-                if (request.url.encodedPath.contains(failureStage)) ""
-                else """{"code":0,"video_data":[{"series_id":"123","vid":"456","vid_index":2}]}"""
-            })
-            val error = assertThrows(IOException::class.java) { client.history(credentials) }
-            val message = error.message.orEmpty()
-            assertTrue(message.contains(if (failureStage == "read_progress") "云端历史列表" else "云端剧集资料"))
-            assertTrue(message.contains("HTTP 200/0B/h1"))
-            assertFalse(message.contains(credentials.cookie))
-            assertFalse(message.contains(credentials.deviceId))
-            assertFalse(message.contains("https://"))
-        }
+        val listEmptyClient = CloudAccountClient(http { request ->
+            if (request.url.encodedPath.contains("read_progress")) ""
+            else """{"code":0,"data":[]}"""
+        })
+        val error = assertThrows(IOException::class.java) { listEmptyClient.history(credentials) }
+        val message = error.message.orEmpty()
+        assertTrue(message.contains("云端历史列表"))
+        assertTrue(message.contains("HTTP 200/0B/h1"))
+        assertFalse(message.contains(credentials.cookie))
+        assertFalse(message.contains(credentials.deviceId))
+        assertFalse(message.contains("https://"))
+
+        // multi-detail 失败或返回空响应时应优雅降级，保留观看进度并使用占位剧名。
+        val detailEmptyClient = CloudAccountClient(http { request ->
+            if (request.url.encodedPath.contains("multi-detail")) ""
+            else """{"code":0,"video_data":[{"series_id":"123","vid":"456","vid_index":2,"current_play_time":12000}]}"""
+        })
+        val degraded = detailEmptyClient.history(credentials).single()
+        assertEquals("123", degraded.series.id)
+        assertEquals("剧集 123", degraded.series.title)
+        assertEquals("456", degraded.episodeId)
+        assertEquals(12000L, degraded.position)
     }
 
     @Test

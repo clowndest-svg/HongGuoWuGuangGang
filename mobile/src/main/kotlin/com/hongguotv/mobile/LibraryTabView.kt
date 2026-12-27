@@ -78,7 +78,7 @@ internal class LibraryTabView(
         val dp = { v: Int -> MobileStyle.dp(activity, v) }
         val topHeader = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(MobileStyle.bgPrimary)
+            setBackgroundColor(MobileStyle.bgCard)
             setPadding(dp(14), dp(10), dp(14), dp(4))
             MobileStyle.applySystemBarInsets(this, applyTop = true, applyLeft = true, applyRight = true)
         }
@@ -128,7 +128,7 @@ internal class LibraryTabView(
         }
         topHeader.addView(subTabRow)
 
-        val grid = GridLayoutManager(activity, 3)
+        val grid = GridLayoutManager(activity, 2)
         grid.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
             override fun getSpanSize(position: Int) =
                 if (rows.currentList.getOrNull(position)?.poster == true) 1 else grid.spanCount
@@ -137,10 +137,11 @@ internal class LibraryTabView(
         list.itemAnimator = null
         list.adapter = rows
         list.layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
-        list.setPadding(dp(8), dp(6), dp(8), dp(12))
+        list.setPadding(dp(6), dp(6), dp(6), dp(12))
         MobileStyle.applySystemBarInsets(list, applyLeft = true, applyRight = true)
         list.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-            val cols = ((v.width - v.paddingLeft - v.paddingRight) / dp(110)).coerceIn(2, 7)
+            val usable = v.width - v.paddingLeft - v.paddingRight
+            val cols = if (usable < dp(560)) 2 else (usable / dp(170)).coerceIn(3, 5)
             if (grid.spanCount != cols) grid.spanCount = cols
         }
         root.addView(topHeader)
@@ -193,7 +194,7 @@ internal class LibraryTabView(
                 textSize = if (selected) 15.5f else 14f
                 typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 isSingleLine = true
-                setTextColor(if (selected) MobileStyle.textPrimary else MobileStyle.textSecondary)
+                setTextColor(if (selected) MobileStyle.accent else MobileStyle.textSecondary)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,

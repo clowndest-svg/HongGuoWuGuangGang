@@ -7,6 +7,7 @@ internal class PlaybackStallGuard(private val timeoutMs: Long = 20_000) {
 
     private var episode = ""
     private var lastFrameSample: Pair<Int?, Long>? = null
+    private var episodeFrameSequenceBaseline: Long? = null
     private var bufferProgress: BufferProgress? = null
     private var lastProgressAt = 0L
     private var recoveries = 0
@@ -42,8 +43,15 @@ internal class PlaybackStallGuard(private val timeoutMs: Long = 20_000) {
             episode = episodeId
             recoveries = 0
             lastFrameSample = null
+            episodeFrameSequenceBaseline = videoFrameSequence
         }
-        if (!eligible || episodeId.isEmpty() || (frames == null && videoFrameSequence == 0L)) {
+        val baseline = episodeFrameSequenceBaseline
+        if (baseline == null || videoFrameSequence < baseline) {
+            episodeFrameSequenceBaseline = videoFrameSequence
+        }
+        val hasEpisodeVideoMetadata =
+            episodeFrameSequenceBaseline != null && videoFrameSequence > episodeFrameSequenceBaseline!!
+        if (!eligible || episodeId.isEmpty() || (frames == null && !hasEpisodeVideoMetadata)) {
             lastFrameSample = null
             lastProgressAt = now
             return false

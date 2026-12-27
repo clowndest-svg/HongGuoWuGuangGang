@@ -32,6 +32,7 @@ import com.hongguotv.core.playbackKey
 import com.hongguotv.core.stablePlaybackUrl
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.VideoFrameProcessingException
+import androidx.media3.common.util.CodecSpecificDataUtil
 import androidx.media3.common.util.GlProgram
 import androidx.media3.common.util.GlUtil
 import androidx.media3.common.util.Size
@@ -48,7 +49,6 @@ import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
-import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
@@ -70,6 +70,7 @@ import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.Executors
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -481,7 +482,7 @@ private fun supportsHevcWithoutLevel(codec: MediaCodecInfo, format: Format): Boo
     if (!codec.hardwareAccelerated || format.sampleMimeType != MimeTypes.VIDEO_H265 ||
         minOf(format.width, format.height) !in 1..1088 || maxOf(format.width, format.height) > 2400 ||
         format.frameRate > 60f) return false
-    val profile = MediaCodecUtil.getCodecProfileAndLevel(format)
+    val profile = CodecSpecificDataUtil.getCodecProfileAndLevel(format)
     if (profile != null && profile.first != CodecProfileLevel.HEVCProfileMain) return false
     val rate = if (format.frameRate > 0) format.frameRate.toDouble() else 30.0
     return codec.isFormatFunctionallySupported(format) &&
@@ -776,7 +777,7 @@ internal class MobileSeekPreview(private val http: OkHttpClient) {
         }
     }
     @Volatile private var gen = 0L
-    private var lastIndex = -1
+    @Volatile private var lastIndex = -1
     private var scope = RequestScope()
     @Volatile private var destroyed = false
 
@@ -787,13 +788,19 @@ internal class MobileSeekPreview(private val http: OkHttpClient) {
         }
         val idx = (positionMs.coerceAtLeast(0L) / 1000.0 / thumbs.interval).toInt().coerceIn(0, thumbs.count - 1)
         if (lastIndex == idx) return
-        lastIndex = idx
         val perSheet = (thumbs.cols.toLong() * thumbs.rows).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         val sheetIdx = (idx / perSheet).coerceIn(0, thumbs.urls.lastIndex)
         val inSheet = idx % perSheet
         val col = inSheet % thumbs.cols
         val row = inSheet / thumbs.cols
-        val url = thumbs.urls[sheetIdx]
+        val url = thumbs.urls[sheetIdx].trim()
+        val parsedUrl = url.toHttpUrlOrNull()
+        if (parsedUrl == null || !parsedUrl.isHttps) {
+            lastIndex = -1
+            onFrame(null)
+            return
+        }
+        lastIndex = idx
 
         val ticket = ++gen
         val owner = scope
@@ -802,7 +809,7 @@ internal class MobileSeekPreview(private val http: OkHttpClient) {
             // 单线程解码并缓存整张拼图；移动到同一张图的下一帧时复用已完成的下载。
             val bmp = synchronized(lock) { cache[url] } ?: runCatching {
                 owner.run {
-                    RequestScope.execute(http.newCall(Request.Builder().url(url).build())) readSheet@{ resp ->
+                    RequestScope.execute(http.newCall(Request.Builder().url(parsedUrl).build())) readSheet@{ resp ->
                         if (!resp.isSuccessful) return@readSheet null
                         val body = resp.body ?: return@readSheet null
                         val contentLength = body.contentLength()
@@ -829,7 +836,14 @@ internal class MobileSeekPreview(private val http: OkHttpClient) {
             }
             if (ticket != gen) return@execute
             val frame = bmp?.let { crop(it, col, row, thumbs.cols, thumbs.rows) }
-            main.post { if (!destroyed && ticket == gen) onFrame(frame) }
+            main.post {
+                if (!destroyed && ticket == gen) {
+                    if (frame == null && lastIndex == idx) {
+                        lastIndex = -1
+                    }
+                    onFrame(frame)
+                }
+            }
         }
     }
 
@@ -869,6 +883,14 @@ internal class MobileSeekPreview(private val http: OkHttpClient) {
         cancel()
         synchronized(lock) { cache.clear() }
     }
+
+    /** 响应系统内存回收压力，释放已缓存的 RGB_565 雪碧图大图并允许后续按需重拉。 */
+    fun trimMemory() {
+        lastIndex = -1
+        synchronized(lock) { cache.clear() }
+    }
+
+    internal fun cachedSheetCount(): Int = synchronized(lock) { cache.size }
 
     fun destroy() {
         destroyed = true

@@ -18,6 +18,7 @@ internal class TvSearchPanel(
     private val upper: View,
     fetch: (String) -> List<String>,
     private val search: (String) -> Unit,
+    hotWords: List<String> = emptyList(),
 ) : LinearLayout(context) {
     val input =
         EditText(context).apply {
@@ -99,21 +100,30 @@ internal class TvSearchPanel(
             setPadding(0, dp(6), 0, dp(8))
         }
 
-    private fun action(value: String, click: (View) -> Unit) =
+    private fun action(value: String, primary: Boolean = false, click: (View) -> Unit) =
         TextView(context).apply {
             id = View.generateViewId()
             text = value
-            textSize = 18f
+            textSize = 17f
             gravity = Gravity.CENTER
             isFocusable = true
+            isFocusableInTouchMode = false
             isClickable = true
-            minHeight = dp(36)
-            setTextColor(TvStyle.text)
-            setPadding(dp(4), dp(6), dp(4), dp(6))
-            background = TvStyle.card(context, false)
+            minHeight = dp(38)
+            typeface = if (primary) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+            setTextColor(if (primary) TvStyle.onAccent else TvStyle.text)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            background = if (primary) TvStyle.shape(context, TvStyle.accent, radius = 8)
+            else TvStyle.shape(context, TvStyle.surface, TvStyle.outline, radius = 8, borderWidthDp = 1)
             setOnFocusChangeListener { _, focused ->
-                background = TvStyle.shape(context, if (focused) TvStyle.text else TvStyle.surface, radius = 5)
-                setTextColor(if (focused) TvStyle.background else TvStyle.text)
+                background = if (focused) {
+                    TvStyle.shape(context, TvStyle.accent, TvStyle.text, radius = 8, borderWidthDp = 2)
+                } else if (primary) {
+                    TvStyle.shape(context, TvStyle.accent, radius = 8)
+                } else {
+                    TvStyle.shape(context, TvStyle.surface, TvStyle.outline, radius = 8, borderWidthDp = 1)
+                }
+                setTextColor(if (focused || primary) TvStyle.onAccent else TvStyle.text)
             }
             setOnClickListener(click)
         }
@@ -204,7 +214,7 @@ internal class TvSearchPanel(
             keyboard.addView(line)
         }
         left.addView(keyboard)
-        searchButton = action("搜索") { submit() }
+        searchButton = action("搜索", primary = true) { submit() }
         actions +=
             listOf(
                 action("删除") { delete() },
@@ -257,30 +267,43 @@ internal class TvSearchPanel(
                 grid = true,
             )
         words.addView(suggestions, LayoutParams(-1, -2))
-        if (history.isNotEmpty()) words.addView(label("最近搜索", 22f))
+        val combinedQuickWords = buildList {
+            history.distinct().take(6).forEach { add(it to false) }
+            hotWords.map(String::trim).filter { it.isNotBlank() && it !in history }.distinct().take(6).forEach { add(it to true) }
+        }
+        val historyHeading = if (history.isNotEmpty() && hotWords.isNotEmpty()) "最近搜索 / 大家都在搜"
+        else if (history.isNotEmpty()) "最近搜索"
+        else if (combinedQuickWords.isNotEmpty()) "大家都在搜 · 热门短剧"
+        else ""
+        val historyTitle = label(historyHeading, 20f).apply {
+            setTextColor(TvStyle.text)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            visibility = if (historyHeading.isNotEmpty()) VISIBLE else GONE
+        }
+        words.addView(historyTitle)
         val historyLine = LinearLayout(context).apply { orientation = VERTICAL }
-        val historyTitle = words.getChildAt(words.childCount - 1)
         val emptyHistory = label("输入剧名或拼音首字母，联想词会显示在这里", 16f).apply {
-            visibility = if (history.isEmpty()) VISIBLE else GONE
+            visibility = if (combinedQuickWords.isEmpty()) VISIBLE else GONE
         }
         words.addView(emptyHistory)
         words.addView(historyLine)
-        history.distinct().take(8).forEachIndexed { index, value ->
+        combinedQuickWords.forEachIndexed { index, (value, isHot) ->
+            val display = if (isHot) "🔥 $value" else value
             val recent =
-                action(value) { submit(value) }
+                action(display) { submit(value) }
                     .apply {
                         maxLines = 2
                         ellipsize = android.text.TextUtils.TruncateAt.END
                         gravity = Gravity.CENTER_VERTICAL
-                        setPadding(dp(10), dp(8), dp(10), dp(8))
-                        minHeight = maxOf(dp(76), (paint.fontSpacing * 2).toInt() + paddingTop + paddingBottom + dp(4))
+                        setPadding(dp(12), dp(8), dp(12), dp(8))
+                        minHeight = maxOf(dp(64), (paint.fontSpacing * 2).toInt() + paddingTop + paddingBottom + dp(4))
                     }
             recents += recent
             if (index % 2 == 0) historyLine.addView(LinearLayout(context).apply { isBaselineAligned = false }, LayoutParams(-1, -2))
             (historyLine.getChildAt(historyLine.childCount - 1) as LinearLayout).addView(recent, LayoutParams(0, -2, 1f).apply { rightMargin = dp(10); bottomMargin = dp(10) })
         }
         suggestions.afterWords = { recents.firstOrNull() ?: resultEntry() ?: input }
-        input.nextFocusUpId = input.id
+        input.nextFocusUpId = upper.id
         input.nextFocusDownId = keys.first().id
         input.setOnEditorActionListener { _, _, _ ->
             submit()
@@ -289,9 +312,9 @@ internal class TvSearchPanel(
         suggestions.keyboardEntry = { keys[lastKey] }
         suggestions.navigationChanged = {
             suggestionLabel.visibility = if (input.text.isNotBlank()) VISIBLE else GONE
-            emptyHistory.visibility = if (history.isEmpty() && input.text.isBlank()) VISIBLE else GONE
+            emptyHistory.visibility = if (combinedQuickWords.isEmpty() && input.text.isBlank()) VISIBLE else GONE
             historyLine.visibility = if (input.text.isBlank()) VISIBLE else GONE
-            if (history.isNotEmpty()) historyTitle.visibility = historyLine.visibility
+            if (historyHeading.isNotEmpty()) historyTitle.visibility = historyLine.visibility
             updateNavigation()
         }
         updateNavigation()
@@ -307,7 +330,7 @@ internal class TvSearchPanel(
         backButton.nextFocusDownId = resultEntry()?.id ?: backButton.id
         val right = middleEntry()?.id ?: input.id
         keys.forEachIndexed { i, key ->
-            key.nextFocusLeftId = if (i % 6 == 0) upper.id else keys[i - 1].id
+            key.nextFocusLeftId = if (i % 6 == 0) key.id else keys[i - 1].id
             key.nextFocusRightId = if (i % 6 == 5) right else keys[i + 1].id
             key.nextFocusUpId = keys.getOrNull(i - 6)?.id ?: input.id
             key.nextFocusDownId = keys.getOrNull(i + 6)?.id ?: actions.first().id
@@ -325,7 +348,7 @@ internal class TvSearchPanel(
             view.nextFocusRightId = if (i % 2 == 0) recents.getOrNull(i + 1)?.id ?: view.id else view.id
         }
         input.nextFocusRightId = right
-        input.nextFocusUpId = input.id
+        input.nextFocusUpId = if (upper.id != View.NO_ID) upper.id else input.id
         input.nextFocusDownId = keys.first().id
     }
 }

@@ -85,7 +85,18 @@ internal class MobileAppUpdater(
         Thread(r, "hg-mobile-updater").apply { isDaemon = true }
     }
     private val prefs = activity.getSharedPreferences("mobile_updates", Activity.MODE_PRIVATE)
-    private val apkFile by lazy { File(activity.cacheDir, "updates/mobile-update.apk") }
+    private val updatesDir by lazy { File(activity.cacheDir, "updates") }
+    private val apkFile by lazy { File(updatesDir, "mobile-update.apk") }
+
+    internal fun cleanupUpdateApks(keep: File? = null) {
+        val files = updatesDir.listFiles() ?: return
+        for (file in files) {
+            if (keep != null && file.absolutePath == keep.absolutePath) continue
+            if (file.isFile && (file.name.endsWith(".apk", ignoreCase = true) || file.name.endsWith(".tmp", ignoreCase = true))) {
+                runCatching { file.delete() }
+            }
+        }
+    }
 
     private val source: AppUpdateSource = sourceOverride ?: SelfHostedUpdateSource(
         publicKeyProvider = { signingPublicKey(activity) },
@@ -174,11 +185,16 @@ internal class MobileAppUpdater(
         if (manual) updateStatus("正在检查服务器最新版本…")
         currentTask = worker.submit {
             try {
-                prefs.edit().putLong("last_check", System.currentTimeMillis()).apply()
                 val update = source.latest()
+                // 仅在远端清单拉取成功后记录检查时间，离线启动失败不会静默屏蔽后续 15 分钟更新检测。
+                prefs.edit().putLong("last_check", System.currentTimeMillis()).apply()
+                val hasNewer = update.newerThan(BuildConfig.VERSION_CODE.toLong(), Build.VERSION.SDK_INT)
+                if (!hasNewer) {
+                    cleanupUpdateApks()
+                }
                 post {
                     busy = false
-                    if (update.newerThan(BuildConfig.VERSION_CODE.toLong(), Build.VERSION.SDK_INT)) {
+                    if (hasNewer) {
                         availableUpdate = update
                         updateStatus("发现新版本 v${update.versionName}")
                         if (manual) {
@@ -230,6 +246,7 @@ internal class MobileAppUpdater(
         updateStatus("正在下载 v${update.versionName} (0%)…")
         currentTask = worker.submit {
             try {
+                cleanupUpdateApks()
                 // 仅临时断流或超时重试一次，校验失败直接停止。
                 for (attempt in 0..1) {
                     try {
@@ -252,6 +269,7 @@ internal class MobileAppUpdater(
                     if (foreground) launchInstaller()
                 }
             } catch (error: Exception) {
+                cleanupUpdateApks()
                 post {
                     busy = false
                     val msg = error.message ?: "下载失败"
@@ -312,6 +330,7 @@ internal class MobileAppUpdater(
         busy = true
         currentTask = worker.submit {
             val valid = runCatching { verify(update) }.isSuccess
+            if (!valid) cleanupUpdateApks()
             post {
                 busy = false
                 deferred = valid

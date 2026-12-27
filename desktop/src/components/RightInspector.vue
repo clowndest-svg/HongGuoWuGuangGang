@@ -9,6 +9,9 @@
         @click="activeTab = tab.id"
       >
         {{ tab.label }}
+        <span v-if="tab.id === 'comments' && totalCommentCount > 0" class="tab-badge">
+          {{ totalCommentCount > 99 ? '99+' : totalCommentCount }}
+        </span>
       </button>
     </div>
 
@@ -38,7 +41,7 @@
           <button class="btn btn-primary" :disabled="busy.has('favorite:' + series.id)" @click="emit('toggleFavorite', series.id)">
             {{ isFavorite ? '已加入追剧 ✓' : '+ 加入追剧' }}
           </button>
-          <button class="btn" @click="emit('openProducer', series.id)">查看出品方作品</button>
+          <button class="btn" :disabled="busy.has('producer:' + series.id)" @click="emit('openProducer', series.id)">查看出品方作品</button>
           <button class="btn" @click="emit('hideSeries', series.id)">隐藏此剧</button>
         </div>
       </div>
@@ -103,6 +106,7 @@
           <div class="comment-group-title">剧集口碑点评（{{ reviews.length }}）</div>
           <div v-for="r in reviews" :key="'rev-' + r.id" class="comment-card card">
             <div class="c-head">
+              <span class="c-avatar">{{ firstAvatarGlyph(r.author, '剧') }}</span>
               <span class="c-author">{{ r.author || '剧友' }}</span>
               <span v-if="r.scoreText || (r.rating && r.rating > 0)" class="c-score">
                 ★ {{ r.scoreText || `${r.rating}分` }}
@@ -116,6 +120,7 @@
           <div v-if="reviews.length" class="comment-group-title">分集热评（{{ comments.length }}）</div>
           <div v-for="c in comments" :key="c.id" class="comment-card card">
             <div class="c-head">
+              <span class="c-avatar c-avatar-blue">{{ firstAvatarGlyph(c.author, '剧') }}</span>
               <span class="c-author">{{ c.author || '剧友' }}</span>
               <span v-if="c.likes > 0" class="c-likes">👍 {{ c.likes }}</span>
             </div>
@@ -209,6 +214,7 @@ import type {
 } from '../api/bridge';
 import type { AudioBoostLevel, CasLevel } from '../composables/useWebGlCas';
 import { normalizeReservationId, renderBracketEmojis } from '../utils/emoji';
+import { firstAvatarGlyph } from '../utils/appState';
 
 const props = defineProps<{
   opening: boolean;
@@ -268,7 +274,8 @@ const tabs = [
   { id: 'quality', label: '画质' },
 ] as const;
 
-const activeTab = ref<(typeof tabs)[number]['id']>('detail');
+const activeTab = ref<(typeof tabs)[number]['id']>('episodes');
+const totalCommentCount = computed(() => props.comments.length + props.reviews.length);
 const coverFailed = ref(false);
 const effectiveCover = computed(() => {
   if (coverFailed.value) return '';
@@ -326,8 +333,8 @@ function onOutroChange(ev: Event) {
 
 <style scoped>
 .inspector {
-  width: 310px;
-  min-width: 280px;
+  width: 336px;
+  min-width: 296px;
   background: var(--bg-panel);
   border-left: 1px solid var(--border);
   display: flex;
@@ -336,20 +343,49 @@ function onOutroChange(ev: Event) {
 .tabs {
   display: flex;
   border-bottom: 1px solid var(--border);
+  padding: 0 6px;
 }
 .tab-btn {
   flex: 1;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
   background: transparent;
   border: none;
   color: var(--text-sub);
-  padding: 10px 4px;
+  padding: 12px 4px 10px;
   cursor: pointer;
   font-size: 13px;
+  font-weight: 500;
+  transition: color 0.15s ease;
+}
+.tab-btn:hover {
+  color: var(--text-main);
 }
 .tab-btn.active {
   color: var(--accent);
-  border-bottom: 2px solid var(--accent);
-  font-weight: 600;
+  font-weight: 700;
+}
+.tab-btn.active::after {
+  content: '';
+  position: absolute;
+  left: 22%;
+  right: 22%;
+  bottom: 0;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.tab-badge {
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
 }
 .tab-body {
   flex: 1;
@@ -378,7 +414,7 @@ function onOutroChange(ev: Event) {
   text-align: center;
   font-size: 11px;
   color: var(--text-sub);
-  background: linear-gradient(155deg, #252c3f, #151923);
+  background: linear-gradient(155deg, var(--bg-surface), var(--bg-hover));
   border: 1px solid var(--border);
   overflow: hidden;
 }
@@ -470,7 +506,7 @@ function onOutroChange(ev: Event) {
   font-size: 12px;
 }
 .rating-score {
-  color: #fbbf24;
+  color: var(--warning);
   font-weight: 700;
   font-size: 13px;
 }
@@ -483,16 +519,32 @@ function onOutroChange(ev: Event) {
   color: var(--text-sub);
   margin: 8px 0 6px;
 }
+.c-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent-grad);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.c-avatar-blue {
+  background: linear-gradient(135deg, #00aeec 0%, #3bc4f5 100%);
+}
 .c-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 4px;
+  gap: 7px;
+  margin-bottom: 6px;
   flex-wrap: wrap;
 }
 .c-score {
   font-size: 11px;
-  color: #fbbf24;
+  color: var(--warning);
 }
 .c-likes {
   font-size: 11px;
@@ -500,11 +552,12 @@ function onOutroChange(ev: Event) {
   margin-left: auto;
 }
 .btn-reserved {
-  background: rgba(52, 211, 153, 0.14);
-  border-color: rgba(52, 211, 153, 0.42);
-  color: #6ee7b7;
+  background: var(--success-soft);
+  border-color: var(--success-border);
+  color: var(--success-ink);
+  font-weight: 600;
   cursor: default;
-  opacity: 0.92;
+  opacity: 0.96;
 }
 .comment-card,
 .upcoming-card,

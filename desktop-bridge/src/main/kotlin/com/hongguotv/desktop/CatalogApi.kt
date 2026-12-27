@@ -2,6 +2,13 @@
 package com.hongguotv.desktop
 
 import com.hongguotv.core.*
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -63,7 +70,17 @@ internal class CatalogApi(
     private val account: AccountApi,
     private val playbackDevice: PlaybackDeviceSession,
 ) {
-    private val sources = mutableMapOf<String, DramaFeedState>()
+    private class FeedSlot(val state: DramaFeedState) {
+        var inFlight: CompletableFuture<Unit>? = null
+        var activeScope: RequestScope? = null
+
+        fun cancelActive() {
+            val scope = synchronized(this) { activeScope }
+            scope?.cancel()
+        }
+    }
+
+    private val sources = mutableMapOf<String, FeedSlot>()
     private var feedAccount: AccountCredentials? = null
     private val publicComments = PublicComments(repository.http)
     private val timedComments = TimedComments(repository.http, playbackDevice)
@@ -77,16 +94,39 @@ internal class CatalogApi(
 
     private val pending = mutableMapOf<String, RequestScope>()
 
-    /** 每类查询只交付最后一次结果，取消会传到 Core 的并行搜索请求。 */
+    /** 每类查询只交付最后一次结果，并继承父级 RequestScope 的取消信号；绝不在 finally 中吞掉原始异常。 */
     private fun latest(key: String, action: () -> JSONObject): JSONObject {
+        RequestScope.ensureActive()
         val scope = RequestScope()
+        val parentCancelled = AtomicBoolean(false)
         synchronized(pending) { pending.put(key, scope) }?.cancel()
-        try {
-            return scope.run(action)
-        } finally {
-            if (!synchronized(pending) { pending.remove(key, scope) })
+        val result = try {
+            withScopeCancelHook({
+                parentCancelled.set(true)
+                scope.cancel()
+            }) {
+                scope.run(action)
+            }
+        } catch (failure: Throwable) {
+            scope.cancel()
+            val stillLatest = synchronized(pending) { pending.remove(key, scope) }
+            val cancelCaused = failure is InterruptedIOException ||
+                failure is InterruptedException ||
+                (failure.javaClass == IOException::class.java &&
+                    (failure.message == "请求已取消" || failure.message == "Canceled"))
+            if (!stillLatest && !parentCancelled.get() && cancelCaused) {
                 throw HttpFailure(409, "查询已被更新", "STALE_REQUEST")
+            }
+            throw failure
         }
+        val stillLatest = synchronized(pending) { pending.remove(key, scope) }
+        if (parentCancelled.get()) {
+            throw InterruptedIOException("请求已取消")
+        }
+        if (!stillLatest) {
+            throw HttpFailure(409, "查询已被更新", "STALE_REQUEST")
+        }
+        return result
     }
 
     fun prewarm() {
@@ -110,26 +150,116 @@ internal class CatalogApi(
             else -> throw HttpFailure(400, "不支持的推荐来源")
         }
         val credentials = account.credentials()
-        val feed = synchronized(sources) {
+        val cancelledSlots = mutableListOf<FeedSlot>()
+        val slot = synchronized(sources) {
             if (feedAccount !== credentials) {
+                cancelledSlots.addAll(sources.values)
                 sources.clear()
                 feedAccount = credentials
             }
-            if (query["reset"] == "1") sources.remove(source)
-            sources.getOrPut(source) { DramaFeedState().apply { category?.let(::select) } }
+            if (query["reset"] == "1") {
+                sources.remove(source)?.let { cancelledSlots += it }
+            }
+            sources.getOrPut(source) { FeedSlot(DramaFeedState().apply { category?.let(::select) }) }
         }
-        return synchronized(feed) { feedPage(source, feed, credentials, category) }
+        cancelledSlots.forEach { it.cancelActive() }
+        return feedPage(source, slot, credentials, category)
     }
 
-    private fun feedPage(source: String, feed: DramaFeedState, credentials: AccountCredentials?,
-                         category: DramaCategory?): JSONObject {
-        val page = feed.page + 1
-        if (!feed.hasMore || page > 100) return catalog(CatalogPage(emptyList(), false))
-        val result = RecommendationFeed(repository.http, credentials, feed.recommendationCursor, category, playbackDevice).page(page)
-        if (account.credentials() !== credentials || synchronized(sources) { sources[source] !== feed })
-            throw HttpFailure(409, "推荐列表已更新", "STALE_REQUEST")
-        feed.append(result, page)
-        return catalog(result.copy(hasMore = feed.hasMore && page < 100))
+    private fun awaitFeedGate(prior: CompletableFuture<Unit>) {
+        RequestScope.ensureActive()
+        val deadline = RequestScope.deadlineAtMost(System.nanoTime() + TimeUnit.SECONDS.toNanos(45))
+        val wake = CompletableFuture<Unit>()
+        prior.whenComplete { _, _ -> wake.complete(Unit) }
+        withScopeCancelHook({ wake.cancel(false) }) {
+            val remaining = deadline - System.nanoTime()
+            if (remaining <= 0L) throw InterruptedIOException("推荐加载超时")
+            try {
+                wake.get(remaining, TimeUnit.NANOSECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw InterruptedIOException("推荐加载已取消")
+            } catch (_: CancellationException) {
+                throw InterruptedIOException("推荐加载已取消")
+            } catch (_: TimeoutException) {
+                throw InterruptedIOException("推荐加载超时")
+            }
+        }
+    }
+
+    private fun feedPage(
+        source: String,
+        slot: FeedSlot,
+        credentials: AccountCredentials?,
+        category: DramaCategory?,
+    ): JSONObject {
+        while (true) {
+            RequestScope.ensureActive()
+            if (account.credentials() !== credentials || synchronized(sources) { sources[source] !== slot }) {
+                throw HttpFailure(409, "推荐列表已更新", "STALE_REQUEST")
+            }
+
+            var waitPrior: CompletableFuture<Unit>? = null
+            var page = 0
+            var cursor: RecommendationCursor? = null
+            var gate: CompletableFuture<Unit>? = null
+            var slotScope: RequestScope? = null
+            var exhausted = false
+
+            // 仅在微秒级状态切换阶段持有 slot 锁，绝不在锁内执行 50s 网络 I/O。
+            synchronized(slot) {
+                val prior = slot.inFlight
+                if (prior != null) {
+                    waitPrior = prior
+                } else {
+                    page = slot.state.page + 1
+                    if (!slot.state.hasMore || page > 100) {
+                        exhausted = true
+                    } else {
+                        cursor = slot.state.recommendationCursor
+                        val newGate = CompletableFuture<Unit>()
+                        val newScope = RequestScope()
+                        slot.inFlight = newGate
+                        slot.activeScope = newScope
+                        gate = newGate
+                        slotScope = newScope
+                    }
+                }
+            }
+
+            if (exhausted) return catalog(CatalogPage(emptyList(), false))
+            val priorToAwait = waitPrior
+            if (priorToAwait != null) {
+                awaitFeedGate(priorToAwait)
+                continue
+            }
+
+            val ownedGate = checkNotNull(gate)
+            val ownedScope = checkNotNull(slotScope)
+            val ownedCursor = checkNotNull(cursor)
+            try {
+                val result = withScopeCancelHook({ ownedScope.cancel() }) {
+                    ownedScope.run {
+                        RecommendationFeed(repository.http, credentials, ownedCursor, category, playbackDevice).page(page)
+                    }
+                }
+                if (account.credentials() !== credentials || synchronized(sources) { sources[source] !== slot }) {
+                    throw HttpFailure(409, "推荐列表已更新", "STALE_REQUEST")
+                }
+                val hasMoreAfter = synchronized(slot) {
+                    if (page != slot.state.page + 1) throw HttpFailure(409, "推荐列表已更新", "STALE_REQUEST")
+                    slot.state.append(result, page)
+                    slot.state.hasMore && page < 100
+                }
+                return catalog(result.copy(hasMore = hasMoreAfter))
+            } finally {
+                synchronized(slot) {
+                    if (slot.inFlight === ownedGate) slot.inFlight = null
+                    if (slot.activeScope === ownedScope) slot.activeScope = null
+                }
+                ownedGate.complete(Unit)
+            }
+        }
     }
 
     private fun discoveryCacheKey(selection: DiscoverySelection): String =
@@ -137,9 +267,15 @@ internal class CatalogApi(
 
     fun discovery(query: Map<String, String>) = latest("discovery") {
         val selection = DiscoverySelection(query.filterKeys { it in DiscoverySelection.labels }.filterValues(String::isNotBlank))
-        val offset = query.number("offset", 0, 0..Int.MAX_VALUE)
+        val offset = query.number("offset", 0, 0..1_000_000)
         val fresh = query["fresh"] == "1"
-        val cursor = if (offset == 0) null else DiscoveryCursor(offset, query.required("session"), query.number("page", 2, 2..100))
+        val cursor = if (offset == 0) null else {
+            val session = query.required("session", 4096)
+            if (session.any { it == '\u0000' || it == '\r' || it == '\n' }) {
+                throw HttpFailure(400, "session 参数无效")
+            }
+            DiscoveryCursor(offset, session, query.number("page", 2, 2..100))
+        }
         val key = discoveryCacheKey(selection)
         val result = if (cursor == null && !fresh) {
             discoveryCache.get(key) ?: repository.filteredDiscovery(selection, null, fresh = false).also {
@@ -275,9 +411,13 @@ internal class CatalogApi(
         val defaultEnd = (start + 600_000L).coerceAtMost(7_200_000L).toInt()
         val end = query.number("durationMs", defaultEnd, 1..7_200_000).toLong()
         require(end > start) { "结束时间必须大于开始时间" }
+        val cursor = query["cursor"].orEmpty()
+        if (cursor.length > 4096 || cursor.any { it == '\u0000' || it == '\r' || it == '\n' }) {
+            throw HttpFailure(400, "cursor 参数无效")
+        }
         return timedComments.read(
             query.id("seriesId"), query.id("episodeId"), start,
-            end, query["cursor"].orEmpty(),
+            end, cursor,
         )
     }
 

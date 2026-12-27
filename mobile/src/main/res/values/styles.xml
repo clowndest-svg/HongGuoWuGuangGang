@@ -8,10 +8,18 @@
         <item name="android:alertDialogTheme">@style/MobileDialogTheme</item>
     </style>
     <style name="MobileDialogTheme" parent="android:style/Theme.Material.Dialog.Alert">
-        <item name="android:colorAccent">#FF4B3E</item>
+        <item name="android:colorAccent">#FB7299</item>
         <item name="android:windowBackground">@drawable/mobile_dialog_surface</item>
-        <item name="android:textColorPrimary">#F5F7FA</item>
-        <item name="android:textColorSecondary">#9CA7BD</item>
+        <item name="android:textColorPrimary">#F1F2F5</item>
+        <item name="android:textColorSecondary">#9EA5B8</item>
+        <item name="android:textColorAlertDialogListItem">#F1F2F5</item>
         <item name="android:backgroundDimAmount">0.74</item>
+    </style>
+    <style name="MobileDialogThemeLight" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#FB7299</item>
+        <item name="android:textColorPrimary">#18191C</item>
+        <item name="android:textColorSecondary">#61666D</item>
+        <item name="android:textColorAlertDialogListItem">#18191C</item>
+        <item name="android:backgroundDimAmount">0.52</item>
     </style>
 </resources>

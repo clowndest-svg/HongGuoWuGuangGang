@@ -9,6 +9,7 @@ import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime
@@ -54,6 +55,33 @@ internal fun playbackVideoInfo(
     if (bps > 0) appendLine("视频码率 ${"%.2f".format(bps / 1_000_000.0)} Mbps")
     append(if (decoder == null) "解码器 尚未初始化" else "解码器 ${decoder.typeLabel} · ${decoder.name}")
 }
+
+/** 补充实时帧率、渲染/丢帧统计与低内存 1080P 诊断提示，便于实机定位 VPU/带宽瓶颈。 */
+@androidx.media3.common.util.UnstableApi
+internal fun playbackFrameStatsInfo(
+    format: Format?,
+    counters: DecoderCounters?,
+    constrained: Boolean = false,
+): String = buildString {
+    val fps = format?.frameRate?.takeIf { it > 0f && it.isFinite() }
+    if (fps != null) {
+        val fpsText = if (fps % 1f < 0.05f || fps % 1f > 0.95f) "${kotlin.math.round(fps).toInt()}" else "%.2f".format(fps)
+        appendLine("片源帧率 $fpsText fps")
+    }
+    if (counters != null) {
+        counters.ensureUpdated()
+        append("渲染统计 已渲染 ${counters.renderedOutputBufferCount} · 丢帧 ${counters.droppedBufferCount} · 跳过 ${counters.skippedOutputBufferCount}")
+        if (counters.droppedToKeyframeCount > 0) {
+            append(" · 回退关键帧 ${counters.droppedToKeyframeCount}")
+        }
+    }
+    if (constrained && format != null && format.width > 0 && format.height > 0 &&
+        minOf(format.width, format.height) >= 1072
+    ) {
+        if (isNotEmpty() && !endsWith('\n')) appendLine()
+        append("设备提示 低内存 32 位电视播 1080P 接近硬件上限，如卡顿建议关闭弹幕或切回 720P")
+    }
+}.trimEnd()
 
 /** Event timestamps and media positions allow correlation with the periodic decoder counters. */
 @androidx.media3.common.util.UnstableApi

@@ -32,12 +32,21 @@ internal class PlaybackDecoderRecovery {
         error: PlaybackException,
         decoder: ActiveVideoDecoder?,
         softwareAvailable: Boolean,
+        highResSoftwareFallbackDisabled: Boolean = false,
     ): Boolean {
-        // Media3 already exhausts decoder initialization candidates. This covers failures AFTER
-        // hardware initialization, without retrying network/audio errors or looping on software.
+        // Media3 exhausts decoder initialization candidates unless high-res software fallback was
+        // stripped from getDecoderInfos; in that case ERROR_CODE_DECODER_INIT_FAILED can retry SW
+        // once (bounded by PlaybackSafetyPolicy at call site).
         if (mode(id, preferred) == VideoDecoderMode.SOFTWARE_ONLY || !softwareAvailable ||
-            decoder?.hardwareAccelerated != true || decoder.softwareOnly || !isVideoDecoderFailure(error) ||
-            error.errorCode != PlaybackException.ERROR_CODE_DECODING_FAILED) return false
+            !isVideoDecoderFailure(error)) return false
+        val isDecodingFailure =
+            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED &&
+                decoder?.hardwareAccelerated == true && !decoder.softwareOnly
+        val isBlockedInitFailure =
+            highResSoftwareFallbackDisabled &&
+                error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED &&
+                decoder?.softwareOnly != true
+        if (!isDecodingFailure && !isBlockedInitFailure) return false
         softwareEpisodes += id
         while (softwareEpisodes.size > 16) softwareEpisodes.remove(softwareEpisodes.first())
         return true

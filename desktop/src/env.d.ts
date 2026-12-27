@@ -12,6 +12,7 @@ export interface DesktopBridgeGlobal {
   windowMinimize(): void;
   windowToggleMaximize(): void;
   windowClose(): void;
+  onWindowHidden(listener: () => void): () => void;
   toggleAlwaysOnTop(): Promise<boolean>;
   checkUpdate(manual: boolean): void;
   installUpdate(): void;

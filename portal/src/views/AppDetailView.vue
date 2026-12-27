@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import { formatBytes } from '../api/manifest';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { formatBytes, resolvePlatformMirrorUrl } from '../api/manifest';
 import type { LiveManifestSummary, PlatformArtifactConfig, PlatformKey, PortalAppItem } from '../types/portal';
 
 const props = defineProps<{
@@ -16,6 +16,8 @@ const emit = defineEmits<{
 
 const activeGuideKey = ref<PlatformKey>(props.app.platforms[0]?.key ?? 'tv');
 const copiedShaKey = ref('');
+const copyFeedbackStatus = ref<'success' | 'error' | ''>('');
+let copyResetTimer: number | undefined;
 
 watch(
   () => props.app.id,
@@ -23,6 +25,13 @@ watch(
     activeGuideKey.value = props.app.platforms[0]?.key ?? 'tv';
   },
 );
+
+onBeforeUnmount(() => {
+  if (copyResetTimer !== undefined) {
+    window.clearTimeout(copyResetTimer);
+    copyResetTimer = undefined;
+  }
+});
 
 const activePlatform = computed(
   () => props.app.platforms.find((p) => p.key === activeGuideKey.value) ?? props.app.platforms[0],
@@ -33,20 +42,82 @@ function manifestFor(plat: PlatformArtifactConfig): LiveManifestSummary | undefi
 }
 
 function mirrorUrlFor(plat: PlatformArtifactConfig): string | undefined {
-  return manifestFor(plat)?.mirrorUrl ?? plat.mirrorUrl;
+  return resolvePlatformMirrorUrl(plat, manifestFor(plat));
+}
+
+function isValidDownloadUrl(url?: string): url is string {
+  return Boolean(url && url !== '#');
+}
+
+function handlePrimaryDownload(plat: PlatformArtifactConfig) {
+  if (!isValidDownloadUrl(plat.downloadUrl)) return;
+  emit('download', plat);
+}
+
+function handleMirrorDownload(plat: PlatformArtifactConfig) {
+  const mirrorUrl = mirrorUrlFor(plat);
+  if (!isValidDownloadUrl(mirrorUrl)) return;
+  emit('download', {
+    ...plat,
+    downloadUrl: mirrorUrl,
+  });
+}
+
+async function copyTextWithFallback(text: string): Promise<boolean> {
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.writeText === 'function'
+  ) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // 非 HTTPS 安全上下文或权限受限时降级至 execCommand 方案
+    }
+  }
+  if (typeof document === 'undefined' || !document.body) return false;
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.top = '-9999px';
+  textarea.style.left = '-9999px';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  const selection = document.getSelection();
+  const prevRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+  try {
+    textarea.focus();
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(textarea);
+    if (selection && prevRange) {
+      selection.removeAllRanges();
+      selection.addRange(prevRange);
+    }
+  }
 }
 
 async function copySha(key: PlatformKey, sha?: string) {
   if (!sha) return;
-  try {
-    await navigator.clipboard.writeText(sha);
-    copiedShaKey.value = key;
-    window.setTimeout(() => {
-      if (copiedShaKey.value === key) copiedShaKey.value = '';
-    }, 2000);
-  } catch {
-    // 剪贴板权限受限时忽略
+  const ok = await copyTextWithFallback(sha);
+  copiedShaKey.value = key;
+  copyFeedbackStatus.value = ok ? 'success' : 'error';
+  if (copyResetTimer !== undefined) {
+    window.clearTimeout(copyResetTimer);
   }
+  copyResetTimer = window.setTimeout(() => {
+    if (copiedShaKey.value === key) {
+      copiedShaKey.value = '';
+      copyFeedbackStatus.value = '';
+    }
+    copyResetTimer = undefined;
+  }, 2400);
 }
 </script>
 
@@ -91,30 +162,60 @@ async function copySha(key: PlatformKey, sha?: string) {
               v-if="manifestFor(plat)?.sha256"
               type="button"
               class="copy-btn"
+              :class="{
+                'copy-btn-ok': copiedShaKey === plat.key && copyFeedbackStatus === 'success',
+                'copy-btn-err': copiedShaKey === plat.key && copyFeedbackStatus === 'error',
+              }"
+              aria-live="polite"
               @click="copySha(plat.key, manifestFor(plat)?.sha256)"
             >
-              {{ copiedShaKey === plat.key ? '已复制 SHA-256' : '复制校验码' }}
+              {{
+                copiedShaKey === plat.key
+                  ? copyFeedbackStatus === 'success'
+                    ? '✓ 已复制 SHA-256'
+                    : '复制失败，请手动选中下方校验码'
+                  : '复制校验码'
+              }}
             </button>
+          </div>
+
+          <div
+            v-if="manifestFor(plat)?.sha256"
+            class="sha-preview"
+            title="点击可选中完整 SHA-256 校验码"
+          >
+            <span class="sha-label">SHA-256</span>
+            <code class="sha-code">{{ manifestFor(plat)?.sha256 }}</code>
           </div>
 
           <p v-if="manifestFor(plat)?.notes" class="notes-text">{{ manifestFor(plat)?.notes }}</p>
 
           <div class="dl-actions">
             <a
+              v-if="isValidDownloadUrl(plat.downloadUrl)"
               class="btn btn-primary dl-btn"
               :href="plat.downloadUrl"
               download
-              @click="emit('download', plat)"
+              @click="handlePrimaryDownload(plat)"
             >
               {{ mirrorUrlFor(plat) ? '免费下载最新版（国内直连）' : '免费下载最新版' }}
             </a>
+            <button
+              v-else
+              type="button"
+              class="btn btn-primary dl-btn dl-btn-disabled"
+              disabled
+              aria-disabled="true"
+            >
+              直连下载暂不可用
+            </button>
             <a
               v-if="mirrorUrlFor(plat)"
               class="btn btn-mirror dl-btn"
               :href="mirrorUrlFor(plat)"
               target="_blank"
               rel="noopener noreferrer"
-              @click="emit('download', plat)"
+              @click="handleMirrorDownload(plat)"
             >
               ⚡ {{ plat.mirrorLabel ?? 'GitHub 极速下载（有外网推荐）' }}
             </a>
@@ -287,6 +388,46 @@ async function copySha(key: PlatformKey, sha?: string) {
   font-size: 11.5px;
   border-radius: 6px;
   padding: 3px 8px;
+  transition: all 0.16s ease;
+}
+.copy-btn-ok {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: var(--success-soft);
+  color: #6ee7b7;
+}
+.copy-btn-err {
+  border-color: var(--border-accent);
+  background: var(--accent-soft);
+  color: #ff9e9f;
+}
+.sha-preview {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  font-size: 11px;
+}
+.sha-label {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.sha-code {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--text-secondary);
+  user-select: all;
+  -webkit-user-select: all;
+}
+.sha-code::-webkit-scrollbar {
+  display: none;
 }
 .notes-text {
   font-size: 12px;
@@ -305,6 +446,12 @@ async function copySha(key: PlatformKey, sha?: string) {
 .dl-btn {
   width: 100%;
   font-size: 14px;
+}
+.dl-btn-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  pointer-events: none;
+  box-shadow: none;
 }
 .btn-mirror {
   background: rgba(52, 211, 153, 0.14);

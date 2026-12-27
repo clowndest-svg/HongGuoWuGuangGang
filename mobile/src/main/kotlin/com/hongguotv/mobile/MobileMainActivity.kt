@@ -18,15 +18,15 @@ import android.widget.TextView
 import androidx.core.view.ViewCompat
 
 /**
- * 安卓手机与平板端主入口（高仿红果短剧 App 沉浸暗黑影院壳层）：
- * - Edge-to-Edge 全屏适配（自动避开 Android 15/16 状态栏、刘海与手势导航条）
- * - 手机端（<600dp）：随心看全屏铺满；底部四 Tab（随心看 / 剧场 / 追剧 / 我的）配矢量图标
+ * 安卓手机与平板端主入口（复刻哔哩哔哩安卓客户端设计系统）：
+ * - 默认亮白双列卡片首页 + 一键深邃暗夜模式切换，支持 Edge-to-Edge 状态栏/导航栏亮暗自适应
+ * - 手机端（<600dp）：底部四 Tab（首页 / 随心看 / 追剧 / 我的）配 B 站粉激活图标
  * - 平板端（>=600dp）：左侧导航栏 + 宽屏多列内容区
  */
 class MobileMainActivity : Activity() {
     internal enum class NavTab(val label: String, val iconKind: MobileIcons.Kind) {
+        THEATER("首页", MobileIcons.Kind.HOME),
         FEED("随心看", MobileIcons.Kind.FEED),
-        THEATER("剧场", MobileIcons.Kind.THEATER),
         LIBRARY("追剧", MobileIcons.Kind.LIBRARY),
         PROFILE("我的", MobileIcons.Kind.PROFILE),
     }
@@ -47,7 +47,7 @@ class MobileMainActivity : Activity() {
     private lateinit var contentArea: LinearLayout
     private lateinit var navContainer: LinearLayout
     private lateinit var contentFrame: FrameLayout
-    private var activeTab = NavTab.FEED
+    private var activeTab = NavTab.THEATER
     private var navState: List<Any>? = null
     private var resumed = false
     private val accountChanged: () -> Unit = {
@@ -57,20 +57,40 @@ class MobileMainActivity : Activity() {
                 NavTab.FEED -> feedTab.refreshUi()
                 NavTab.LIBRARY -> libraryTab.refreshUi()
                 NavTab.PROFILE -> profileTab.refreshUi()
-                NavTab.THEATER -> Unit
+                NavTab.THEATER -> theaterTab.refreshHeader()
             }
         }
     }
 
+    internal fun toggleThemeMode() {
+        runtime.prefs.darkTheme = !runtime.prefs.darkTheme
+        MobileStyle.isDark = runtime.prefs.darkTheme
+        recreate()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("active_tab", activeTab.name)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        MobileStyle.setupEdgeToEdge(this, darkNavBar = true)
         runtime = MobileRuntime.get(this)
+        MobileStyle.isDark = runtime.prefs.darkTheme
+        savedInstanceState?.getString("active_tab")?.let { saved ->
+            NavTab.entries.firstOrNull { it.name == saved }?.let { activeTab = it }
+        }
+        MobileStyle.setupEdgeToEdge(this, darkSurface = MobileStyle.isDark || activeTab == NavTab.FEED)
         updater = MobileAppUpdater(this)
         feedTab = FeedTabView(this, runtime)
-        theaterTab = TheaterTabView(this, runtime)
+        theaterTab = TheaterTabView(
+            this,
+            runtime,
+            onOpenProfile = { selectTab(NavTab.PROFILE) },
+            onToggleTheme = { toggleThemeMode() },
+        )
         libraryTab = LibraryTabView(this, runtime)
-        profileTab = ProfileTabView(this, runtime, updater)
+        profileTab = ProfileTabView(this, runtime, updater, onToggleTheme = { toggleThemeMode() })
 
         buildShellLayout()
         setContentView(rootLayout)
@@ -97,6 +117,7 @@ class MobileMainActivity : Activity() {
         if (activeTab == NavTab.FEED) feedTab.resume()
         updater.start()
         updater.onHostResume()
+        if (activeTab == NavTab.THEATER) theaterTab.refreshHeader()
         if (activeTab == NavTab.LIBRARY) libraryTab.refreshUi()
         if (activeTab == NavTab.PROFILE) profileTab.refreshUi()
     }
@@ -144,7 +165,7 @@ class MobileMainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
         }
         navContainer = LinearLayout(this).apply {
-            setBackgroundColor(0xFF0D0F15.toInt())
+            setBackgroundColor(if (MobileStyle.isDark || activeTab == NavTab.FEED) 0xFF14161D.toInt() else MobileStyle.bgCard)
         }
         contentFrame = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -240,14 +261,16 @@ class MobileMainActivity : Activity() {
         val hasReservationAlert = runtime.account.newlyOnlineIds.isNotEmpty()
         val hasUpdate = updater.availableUpdate != null
 
-        val state = listOf(activeTab, tablet, hasReservationAlert, hasUpdate)
+        val darkSurface = MobileStyle.isDark || activeTab == NavTab.FEED
+        navContainer.setBackgroundColor(if (darkSurface) 0xFF14161D.toInt() else MobileStyle.bgCard)
+        val state = listOf(activeTab, tablet, hasReservationAlert, hasUpdate, darkSurface)
         if (state == navState) return
         navState = state
         navContainer.removeAllViews()
         NavTab.entries.forEach { tab ->
             val selected = activeTab == tab
             val showDot = (tab == NavTab.LIBRARY && hasReservationAlert) || (tab == NavTab.PROFILE && hasUpdate)
-            val tint = if (selected) MobileStyle.accent else MobileStyle.textSecondary
+            val tint = if (selected) MobileStyle.accent else if (darkSurface) 0xFF9EA5B8.toInt() else 0xFF61666D.toInt()
 
             val item = FrameLayout(this).apply {
                 background = if (selected && tablet) MobileStyle.roundedBg(MobileStyle.accentSoft, 12, this@MobileMainActivity) else null
@@ -276,7 +299,7 @@ class MobileMainActivity : Activity() {
                 textSize = 11f
                 typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 gravity = Gravity.CENTER
-                setTextColor(if (selected) MobileStyle.textPrimary else MobileStyle.textSecondary)
+                setTextColor(if (selected) MobileStyle.accent else if (darkSurface) 0xFF9EA5B8.toInt() else 0xFF61666D.toInt())
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     topMargin = dp(3)
                 }
@@ -327,6 +350,7 @@ class MobileMainActivity : Activity() {
                 ?.hideSoftInputFromWindow(focused.windowToken, 0)
         }
         activeTab = tab
+        MobileStyle.setupEdgeToEdge(this, darkSurface = MobileStyle.isDark || tab == NavTab.FEED)
         contentFrame.removeAllViews()
         val child: View = when (tab) {
             NavTab.FEED -> feedTab.view()

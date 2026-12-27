@@ -3,6 +3,8 @@ import test from 'node:test';
 import {
   DEFAULT_DANMAKU_PREFS,
   DanmakuLaneScheduler,
+  danmakuDedupKey,
+  filterNewDanmakuItems,
   resolveDanmakuMetrics,
 } from '../src/composables/danmakuScheduler.ts';
 
@@ -48,4 +50,63 @@ test('lane scheduler prevents collisions deduplicates identical text and resets 
   scheduler.reset();
   const afterReset = scheduler.schedule({ id: '1', text: '前方高能预警', timeMS: 1000 }, 1000, 1280, metrics, measure);
   assert.ok(afterReset !== null && afterReset.lane === 0);
+});
+
+test('lane scheduler generates unique monotonic uids on the same tick even with empty ids', () => {
+  const scheduler = new DanmakuLaneScheduler();
+  const metrics = resolveDanmakuMetrics(1280, 720, false, DEFAULT_DANMAKU_PREFS);
+  const measure = (text, size) => text.length * size;
+
+  const a = scheduler.schedule({ id: '', text: '第一条空id弹幕', timeMS: 5000 }, 5000, 1280, metrics, measure);
+  const b = scheduler.schedule({ id: '', text: '第二条空id弹幕', timeMS: 5000 }, 5000, 1280, metrics, measure);
+  const c = scheduler.schedule({ id: 'same', text: '第三条同id弹幕', timeMS: 5000 }, 5000, 1280, metrics, measure);
+  const d = scheduler.schedule({ id: 'same', text: '第四条同id弹幕', timeMS: 5000 }, 5000, 1280, metrics, measure);
+
+  assert.ok(a && b && c && d);
+  const uids = new Set([a.uid, b.uid, c.uid, d.uid]);
+  assert.equal(uids.size, 4, 'every scheduled comment on the same tick must get a distinct uid');
+  assert.match(a.uid, /^dm-5000-\d+$/);
+  assert.match(b.uid, /^dm-5000-\d+$/);
+
+  scheduler.reset();
+  const afterReset = scheduler.schedule({ id: '', text: '第一条空id弹幕', timeMS: 5000 }, 5000, 1280, metrics, measure);
+  assert.ok(afterReset !== null);
+  assert.notEqual(afterReset.uid, a.uid, 'uid counter stays monotonic across reset to avoid Vue key reuse');
+});
+
+test('danmakuDedupKey and filterNewDanmakuItems fall back to timeMS + text when id is empty', () => {
+  assert.equal(danmakuDedupKey({ id: 'abc', timeMS: 1000, text: 'hello' }), 'id:abc');
+  assert.equal(danmakuDedupKey({ id: '', timeMS: 1000, text: '  前方   高能 ' }), 't:1000:前方 高能');
+
+  const existing = [
+    { id: '1', timeMS: 1000, text: '有id弹幕' },
+    { id: '', timeMS: 2000, text: '无id弹幕A' },
+  ];
+  const incoming = [
+    { id: '1', timeMS: 1000, text: '有id弹幕重复' },
+    { id: '', timeMS: 2000, text: '无id弹幕A' },
+    { id: '', timeMS: 2000, text: '无id弹幕B' },
+    { id: '', timeMS: 2000, text: '无id弹幕B' },
+    { id: '', timeMS: 2500, text: '无id弹幕A' },
+  ];
+  const fresh = filterNewDanmakuItems(existing, incoming);
+  assert.deepEqual(
+    fresh.map((item) => `${item.timeMS}:${item.text}`),
+    ['2000:无id弹幕B', '2500:无id弹幕A'],
+  );
+});
+
+test('lane scheduler recovers automatically on backward seek without stalling lanes', () => {
+  const scheduler = new DanmakuLaneScheduler();
+  const metrics = resolveDanmakuMetrics(1280, 720, false, { ...DEFAULT_DANMAKU_PREFS, area: 'quarter' });
+  const measure = (text, size) => text.length * size;
+
+  const late = scheduler.schedule({ id: 'late', text: '高潮名场面', timeMS: 30000 }, 30000, 1280, metrics, measure);
+  assert.ok(late !== null && late.lane === 0);
+
+  // 回退拖动到 5000ms（无需显式 reset 也应自动清轨并允许同名弹幕重新上屏）
+  const rewound = scheduler.schedule({ id: 'late', text: '高潮名场面', timeMS: 5000 }, 5000, 1280, metrics, measure);
+  assert.ok(rewound !== null, 'backward seek must release occupied future lanes and recent-text map');
+  assert.equal(rewound.lane, 0);
+  assert.notEqual(rewound.uid, late.uid);
 });

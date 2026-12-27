@@ -29,8 +29,12 @@ internal class ProducerWorksDialog(
     private var closed = false
     private var busy = false
     private val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-    private val status = label("正在读取制作方作品…")
-    private val more = Button(activity).apply { text = "正在加载…"; isEnabled = false }
+    private val status = label("正在读取制作方作品…").apply { setTextColor(TvStyle.muted) }
+    private val more =
+        TvVisual.button(activity, "正在加载…", primaryAction = false).apply {
+            isEnabled = false
+            isFocusable = false
+        }
     private val dialog: AlertDialog
     private fun dp(n: Int) = (n * activity.resources.displayMetrics.density).toInt()
     private fun label(value: String) = TextView(activity).apply {
@@ -41,11 +45,15 @@ internal class ProducerWorksDialog(
     init {
         val panel = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            background = TvVisual.panel(activity, modal = true)
             setPadding(dp(18), dp(12), dp(18), dp(12))
-            addView(label("制作方 · ${producer.name}").apply { textSize = 21f })
+            addView(label("制作方 · ${producer.name}").apply {
+                textSize = 21f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+            })
             addView(status)
             addView(ScrollView(activity).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
-            addView(more)
+            addView(more, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         }
         dialog = AlertDialog.Builder(activity).setView(panel).create()
         dialog.setOnDismissListener {
@@ -103,7 +111,7 @@ internal class ProducerWorksDialog(
 
     private fun loadPage() {
         if (closed || busy) return
-        busy = true; more.isEnabled = false; more.text = "正在检索…"
+        busy = true; more.isEnabled = false; more.isFocusable = false; more.text = "正在检索…"
         worker.execute {
             val result = runCatching { scope.run { repository.producerWorks(producer, page) } }
             main.post {
@@ -113,11 +121,12 @@ internal class ProducerWorksDialog(
                     render(next.items)
                     page++
                     more.isEnabled = next.hasMore
+                    more.isFocusable = next.hasMore
                     more.text = if (next.hasMore) "加载更多作品" else "已显示当前可检索作品"
                     status.text = "已确认 ${rows.size} 部作品 · 以平台当前检索结果为准"
                 }, {
                     status.text = "已确认 ${rows.size} 部作品 · 更多作品暂时无法读取"
-                    more.text = "重试查找更多作品"; more.isEnabled = true
+                    more.text = "重试查找更多作品"; more.isEnabled = true; more.isFocusable = true
                 })
             }
         }

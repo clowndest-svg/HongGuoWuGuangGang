@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Build
@@ -18,12 +19,15 @@ import android.text.TextUtils
 import android.util.LruCache
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ListAdapter
 import android.widget.TextView
+import android.widget.WrapperListAdapter
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -36,47 +40,65 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /**
- * 红果短剧安卓端设计规范与 Edge-to-Edge 安全边距工具。
+ * 复刻哔哩哔哩安卓客户端设计系统：支持 B 站经典亮白（默认）与深邃暗夜双主题 + Edge-to-Edge 安全边距。
  */
 internal object MobileStyle {
-    const val bgPrimary = 0xFF0B0C10.toInt()
-    const val bgCard = 0xFF141720.toInt()
-    const val bgSurface = 0xFF1C2130.toInt()
-    const val bgElevated = 0xFF252C3F.toInt()
-    const val border = 0xFF2B3346.toInt()
-    const val dividerColor = 0x16FFFFFF
-    const val accent = 0xFFFF4B3E.toInt()
-    const val accentStart = 0xFFFF3B30.toInt()
-    const val accentEnd = 0xFFFF6845.toInt()
-    const val accentSoft = 0x29FF4B3E
-    const val textPrimary = 0xFFF5F7FA.toInt()
-    const val textSecondary = 0xFF9CA7BD.toInt()
-    const val textMuted = 0xFF6B768C.toInt()
-    const val success = 0xFF34D399.toInt()
-    const val warning = 0xFFFBBF24.toInt()
-    const val danger = 0xFFF87171.toInt()
+    @Volatile var isDark: Boolean = false
+
+    val bgPrimary get() = if (isDark) 0xFF121318.toInt() else 0xFFF1F2F3.toInt()
+    val bgCard get() = if (isDark) 0xFF1B1D24.toInt() else 0xFFFFFFFF.toInt()
+    val bgSurface get() = if (isDark) 0xFF252834.toInt() else 0xFFF6F7F8.toInt()
+    val bgElevated get() = if (isDark) 0xFF2E3240.toInt() else 0xFFEAECEF.toInt()
+    val border get() = if (isDark) 0xFF2E3342.toInt() else 0xFFE5E7EB.toInt()
+    val dividerColor get() = if (isDark) 0x1AFFFFFF else 0xFFEAECEF.toInt()
+    const val accent = 0xFFFB7299.toInt()
+    const val accentStart = 0xFFFB7299.toInt()
+    const val accentEnd = 0xFFFF85AD.toInt()
+    val accentSoft get() = if (isDark) 0x29FB7299 else 0x1FFB7299
+    const val accentBlue = 0xFF00AEEC.toInt()
+    val textPrimary get() = if (isDark) 0xFFF1F2F5.toInt() else 0xFF18191C.toInt()
+    val textSecondary get() = if (isDark) 0xFF9EA5B8.toInt() else 0xFF61666D.toInt()
+    val textMuted get() = if (isDark) 0xFF6F768A.toInt() else 0xFF9499A0.toInt()
+    const val success = 0xFF00B578.toInt()
+    const val warning = 0xFFF59E0B.toInt()
+    const val danger = 0xFFF56C6C.toInt()
+    // 始终覆盖在深色视频画面上的控件专用常量，避免浅色主题下对比度失效。
+    const val overlayTextSecondary = 0xFF9EA5B8.toInt()
+    const val overlayBgSurface = 0xFF252834.toInt()
+    const val overlayBorder = 0xFF2E3342.toInt()
 
     fun dp(context: Context, value: Int): Int =
         (value * context.resources.displayMetrics.density + 0.5f).toInt()
 
     /**
-     * 统一开启沉浸式 Edge-to-Edge 与暗色状态栏图标配置，兼容 Android 6.0 ~ Android 16。
+     * 统一开启沉浸式 Edge-to-Edge，并根据当前页面亮暗自动切换状态栏与导航栏图标颜色。
+     * @param darkSurface 当前页面是否为深色背景（决定状态栏/导航栏图标为浅色还是深色）
+     * @param transparentNavBar 是否保持导航栏完全透明（如全屏视频播放器）
      */
     @Suppress("DEPRECATION")
-    fun setupEdgeToEdge(activity: Activity, darkNavBar: Boolean = true) {
+    fun setupEdgeToEdge(
+        activity: Activity,
+        darkSurface: Boolean = isDark,
+        transparentNavBar: Boolean = false,
+    ) {
         val window = activity.window ?: return
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.TRANSPARENT
-        window.navigationBarColor = if (darkNavBar) 0xFF0D0F15.toInt() else Color.TRANSPARENT
+        window.navigationBarColor = when {
+            transparentNavBar -> Color.TRANSPARENT
+            darkSurface -> 0xFF14161D.toInt()
+            else -> 0xFFFFFFFF.toInt()
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
+        val lightBars = !darkSurface
         WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
+            isAppearanceLightStatusBars = lightBars
+            isAppearanceLightNavigationBars = lightBars
         }
     }
 
@@ -208,12 +230,41 @@ internal object MobileStyle {
         }
     }
 
-    /** 统一弹窗视觉系统：暗色面板、加粗标题、品牌珊瑚主按钮与一致内边距。 */
+    fun dialogBuilder(context: Context): AlertDialog.Builder =
+        AlertDialog.Builder(
+            context,
+            if (isDark) R.style.MobileDialogTheme else R.style.MobileDialogThemeLight,
+        )
+
+    private fun applyDialogListTextColor(view: View, color: Int) {
+        if (view is TextView) {
+            view.setTextColor(color)
+        } else if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                applyDialogListTextColor(view.getChildAt(i), color)
+            }
+        }
+    }
+
+    private class ThemedDialogListAdapter(
+        private val delegate: ListAdapter,
+        private val itemTextColor: Int,
+    ) : ListAdapter by delegate, WrapperListAdapter {
+        override fun getWrappedAdapter(): ListAdapter = delegate
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val view = delegate.getView(position, convertView, parent)
+            applyDialogListTextColor(view, itemTextColor)
+            return view
+        }
+    }
+
+    /** 统一弹窗视觉系统：适配亮/暗双主题面板、列表项对比度、加粗标题与品牌主按钮。 */
     fun styleDialog(dialog: AlertDialog): AlertDialog {
         val context = dialog.context
         dialog.window?.apply {
             setBackgroundDrawable(roundedBg(bgCard, 16, context, border, 1))
-            setDimAmount(0.74f)
+            setDimAmount(if (isDark) 0.74f else 0.52f)
         }
         val titleId = context.resources.getIdentifier("alertTitle", "id", "android")
         if (titleId != 0) {
@@ -227,6 +278,25 @@ internal object MobileStyle {
             setTextColor(textSecondary)
             textSize = 14f
             setLineSpacing(dp(context, 3).toFloat(), 1.25f)
+        }
+        dialog.listView?.let { listView ->
+            listView.cacheColorHint = Color.TRANSPARENT
+            listView.divider = ColorDrawable(dividerColor)
+            listView.dividerHeight = dp(context, 1).coerceAtLeast(1)
+            val original = listView.adapter
+            if (original != null) {
+                val base = if (original is ThemedDialogListAdapter) original.getWrappedAdapter() else original
+                val checked = listView.checkedItemPositions?.clone()
+                listView.adapter = ThemedDialogListAdapter(base, textPrimary)
+                if (checked != null) {
+                    for (i in 0 until checked.size()) {
+                        if (checked.valueAt(i)) listView.setItemChecked(checked.keyAt(i), true)
+                    }
+                }
+            }
+            for (i in 0 until listView.childCount) {
+                applyDialogListTextColor(listView.getChildAt(i), textPrimary)
+            }
         }
         fun panel(name: String): View? {
             val id = context.resources.getIdentifier(name, "id", "android")
@@ -438,7 +508,7 @@ internal class MobileImageLoader(http: OkHttpClient, context: Context) {
     }
 }
 
-/** 宽度由实际网格单元决定，避免分屏和侧栏下仍按整屏计算高度。 */
+/** 复刻哔哩哔哩安卓端双列圆角视频卡：白底/暗底圆角卡片 + 顶部高清封面 + 底部渐变集数角标 + 清晰两行标题与分类行。 */
 internal class MobilePoster(context: Context) : LinearLayout(context) {
     val cover = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
     val title = TextView(context)
@@ -446,49 +516,79 @@ internal class MobilePoster(context: Context) : LinearLayout(context) {
     val badge = TextView(context)
     val tags = TextView(context)
     private val frame = FrameLayout(context)
+    private val cardBody = LinearLayout(context).apply { orientation = VERTICAL }
     private fun dp(n: Int) = MobileStyle.dp(context, n)
 
     init {
         orientation = VERTICAL
-        setPadding(dp(4), dp(4), dp(4), dp(8))
-        frame.background = MobileStyle.roundedBg(MobileStyle.bgCard, 10, context)
-        frame.clipToOutline = true
+        setPadding(dp(4), dp(4), dp(4), dp(4))
+        cardBody.background = MobileStyle.roundedBg(MobileStyle.bgCard, 10, context, MobileStyle.border, 1)
+        cardBody.clipToOutline = true
+        if (!MobileStyle.isDark) cardBody.elevation = dp(2).toFloat()
+
+        frame.setBackgroundColor(MobileStyle.bgSurface)
         frame.addView(cover, FrameLayout.LayoutParams(-1, -1))
         frame.addView(View(context).apply {
-            background = MobileStyle.gradientBg(Color.TRANSPARENT, 0xDD06070A.toInt())
-        }, FrameLayout.LayoutParams(-1, dp(36), Gravity.BOTTOM))
-        meta.setPadding(dp(6), 0, dp(6), dp(4))
-        badge.background = MobileStyle.roundedBg(MobileStyle.accent, 6, context)
+            background = MobileStyle.gradientBg(Color.TRANSPARENT, 0xCC0A0C12.toInt())
+        }, FrameLayout.LayoutParams(-1, dp(38), Gravity.BOTTOM))
+        meta.setPadding(dp(8), 0, dp(8), dp(6))
+        meta.setTextColor(Color.WHITE)
+        meta.textSize = 11f
+        meta.maxLines = 1
+        meta.ellipsize = TextUtils.TruncateAt.END
+        badge.background = MobileStyle.roundedBg(MobileStyle.accent, 5, context)
         badge.setPadding(dp(6), dp(2), dp(6), dp(2))
+        badge.setTextColor(Color.WHITE)
+        badge.textSize = 10f
+        badge.typeface = Typeface.DEFAULT_BOLD
+        badge.maxLines = 1
         frame.addView(meta, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
-        frame.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
-        addView(frame, LayoutParams(-1, dp(140)))
-        addView(title)
-        addView(tags)
-        for (label in listOf(title, tags, badge, meta)) {
-            label.textSize = if (label === title) 13.5f else 11f
-            label.maxLines = if (label === title) 2 else 1
-            label.setTextColor(if (label === tags) MobileStyle.textSecondary else Color.WHITE)
-            label.ellipsize = TextUtils.TruncateAt.END
+        frame.addView(
+            badge,
+            FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+                setMargins(dp(6), dp(6), 0, 0)
+            },
+        )
+        cardBody.addView(frame, LayoutParams(-1, dp(160)))
+
+        val info = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(dp(9), dp(8), dp(9), dp(9))
         }
-        title.setPadding(0, dp(6), 0, 0)
+        title.textSize = 13.5f
+        title.maxLines = 2
+        title.minLines = 2
+        title.setLineSpacing(dp(2).toFloat(), 1f)
+        title.setTextColor(MobileStyle.textPrimary)
         title.typeface = Typeface.DEFAULT_BOLD
+        title.ellipsize = TextUtils.TruncateAt.END
+
+        tags.textSize = 11f
+        tags.maxLines = 1
+        tags.setTextColor(MobileStyle.textMuted)
+        tags.ellipsize = TextUtils.TruncateAt.END
+        tags.setPadding(0, dp(4), 0, 0)
+
+        info.addView(title)
+        info.addView(tags)
+        cardBody.addView(info, LayoutParams(-1, -2))
+        addView(cardBody, LayoutParams(-1, -2))
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
-        if (width > 0) frame.layoutParams.height = width * 4 / 3
+        if (width > 0) frame.layoutParams.height = (width * 1.18f).toInt()
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     fun bind(runtime: MobileRuntime, series: Series, top: String?, bottom: String?) {
         title.text = series.title
-        meta.text = bottom.orEmpty().ifBlank { series.badge }
+        meta.text = bottom.orEmpty().ifBlank { series.badge.ifBlank { "热门短剧" } }
         badge.text = top
         badge.visibility = if (top.isNullOrBlank()) GONE else VISIBLE
         tags.text = series.tags
         tags.visibility = if (series.tags.isBlank()) GONE else VISIBLE
-        runtime.images.load(cover, series.cover, 360, 480)
+        runtime.images.load(cover, series.cover, 420, 520)
     }
 }
 
@@ -533,7 +633,7 @@ internal class MobileMediaCard(context: Context) : LinearLayout(context) {
     }
 
     fun bind(runtime: MobileRuntime, series: Series, subtitle: String, status: String,
-             first: String?, second: String? = null, color: Int = 0xFFFF7A66.toInt()) {
+             first: String?, second: String? = null, color: Int = MobileStyle.accent) {
         runtime.images.load(cover, series.cover, 240, 320)
         title.text = series.title
         detail.text = subtitle

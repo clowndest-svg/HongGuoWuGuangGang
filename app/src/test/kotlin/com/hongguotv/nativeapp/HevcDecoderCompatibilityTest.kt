@@ -50,16 +50,29 @@ class HevcDecoderCompatibilityTest {
         val invalid = listOf(
             highLevel.buildUpon().setCodecs("hvc1.2.4.L186").build(),
             highLevel.buildUpon().setWidth(3840).setHeight(2160).build(),
-            highLevel.buildUpon().setFrameRate(60f).build(),
-            highLevel.buildUpon().setCodecs("hvc1.1.6.L180").build(),
+            highLevel.buildUpon().setFrameRate(120f).build(),
             highLevel.buildUpon().setCodecs(null).build(),
             highLevel.buildUpon().setWidth(-1).build(),
         )
         invalid.forEach { assertFalse(supportsCompatibleHevc(hardware, it, VideoDecoderMode.AUTOMATIC)) }
         assertTrue(supportsCompatibleHevc(hardware, highLevel.buildUpon().setFrameRate(-1f).build(), VideoDecoderMode.AUTOMATIC))
+        assertTrue(supportsCompatibleHevc(hardware, highLevel.buildUpon().setFrameRate(60f).build(), VideoDecoderMode.AUTOMATIC))
+        assertTrue(supportsCompatibleHevc(hardware, highLevel.buildUpon().setCodecs("hvc1.1.6.L180").build(), VideoDecoderMode.AUTOMATIC))
+        assertTrue(supportsCompatibleHevc(hardware, highLevel.buildUpon().setWidth(1088).setHeight(1920).build(), VideoDecoderMode.AUTOMATIC))
         assertFalse(supportsCompatibleHevc(software, highLevel, VideoDecoderMode.AUTOMATIC))
         assertFalse(supportsCompatibleHevc(hardware, highLevel, VideoDecoderMode.SOFTWARE_ONLY))
         assertTrue(supportsCompatibleHevc(hardware, highLevel.buildUpon().setWidth(1080).setHeight(1920).build(), VideoDecoderMode.AUTOMATIC))
+    }
+
+    @Test fun highResSoftwareFallbackIsBlockedUnlessExplicitlyRequested() {
+        val software = codec(true)
+        val sd = highLevel.buildUpon().setWidth(720).setHeight(1280).build()
+        assertEquals(emptyList<MediaCodecInfo>(),
+            videoDecoderCandidates(listOf(software), highLevel, VideoDecoderMode.AUTOMATIC, allowHighResSoftwareFallback = false))
+        assertEquals(listOf(software),
+            videoDecoderCandidates(listOf(software), sd, VideoDecoderMode.AUTOMATIC, allowHighResSoftwareFallback = false))
+        assertEquals(listOf(software),
+            videoDecoderCandidates(listOf(software), highLevel, VideoDecoderMode.SOFTWARE_ONLY, allowHighResSoftwareFallback = false))
     }
 
     @Test fun softwareLevelToleranceDoesNotAlsoIgnoreProfileAndSizeMismatches() {
@@ -96,5 +109,18 @@ class HevcDecoderCompatibilityTest {
             playbackVideoInfo("1080P", highLevel, software),
         )
         assertEquals("解码器 尚未初始化", playbackVideoInfo("", null, null))
+    }
+
+    @Test fun frameStatsInfoReportsFpsCountersAndConstrainedWarning() {
+        val counters = androidx.media3.exoplayer.DecoderCounters().apply {
+            renderedOutputBufferCount = 320
+            droppedBufferCount = 12
+            skippedOutputBufferCount = 2
+            droppedToKeyframeCount = 1
+        }
+        val stats = playbackFrameStatsInfo(highLevel, counters, constrained = true)
+        assertTrue(stats.contains("片源帧率 30 fps"))
+        assertTrue(stats.contains("已渲染 320 · 丢帧 12 · 跳过 2 · 回退关键帧 1"))
+        assertTrue(stats.contains("低内存 32 位电视播 1080P"))
     }
 }

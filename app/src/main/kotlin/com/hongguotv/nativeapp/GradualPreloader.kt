@@ -19,6 +19,7 @@ internal class GradualPreloader(private val allowed: () -> Boolean,
     private val queue = java.util.ArrayDeque<Task>()
     private val known = mutableSetOf<String>()
     private var active = false
+    private var scheduled = false
     private var closed = false
     private var scope: RequestScope? = null
     private var running: Task? = null
@@ -26,9 +27,11 @@ internal class GradualPreloader(private val allowed: () -> Boolean,
     fun enqueue(key: String, action: () -> Unit) {
         if (closed || known.size >= 64 || !known.add(key)) return
         queue.add(Task(key, action))
+        if (active && running == null && !scheduled) schedule(gap)
     }
     private val tick = object : Runnable {
         override fun run() {
+            scheduled = false
             if (closed || !active) return
             if (!allowed()) { scope?.cancel(); schedule(gap); return }
             if (running != null) { schedule(gap); return }
@@ -51,9 +54,9 @@ internal class GradualPreloader(private val allowed: () -> Boolean,
             }
         }
     }
-    private fun schedule(delay: Long) { main.removeCallbacks(tick); main.postDelayed(tick, delay) }
+    private fun schedule(delay: Long) { main.removeCallbacks(tick); scheduled = true; main.postDelayed(tick, delay) }
     fun resume() { if (!closed) { active = true; schedule(initialDelay) } }
     fun yieldToUser() { scope?.cancel(); if (active && !closed) schedule(gap) }
-    fun pause() { active = false; main.removeCallbacks(tick); scope?.cancel() }
+    fun pause() { active = false; scheduled = false; main.removeCallbacks(tick); scope?.cancel() }
     override fun close() { closed = true; pause(); queue.clear(); worker.shutdownNow() }
 }

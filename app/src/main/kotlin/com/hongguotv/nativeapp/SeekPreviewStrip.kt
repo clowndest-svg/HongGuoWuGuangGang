@@ -46,29 +46,44 @@ internal class SeekPreviewStrip(private val http: OkHttpClient, private val poli
     }
     private val cache = LinkedHashMap<String, Bitmap>(4, 0.75f, true)
     private var activeCall: okhttp3.Call? = null
+    private var activeUrl: String? = null
     private val lock = Any()
     @Volatile private var requestGeneration = 0L
     @Volatile private var destroyed = false
 
     fun loadFrame(thumbs: VideoThumbs?, positionMs: Long, onFrame: (Bitmap?) -> Unit) {
-        cancelPending()
         if (destroyed || thumbs == null) {
+            cancelPending()
             onFrame(null)
             return
         }
         val slot = SeekPreviewMath.locate(thumbs, positionMs) ?: run {
+            cancelPending()
             onFrame(null)
             return
         }
-        val ticket = requestGeneration
+        val callToCancel: okhttp3.Call?
+        val ticket = synchronized(lock) {
+            val nextTicket = ++requestGeneration
+            // 同一张雪碧图上的连续拖动复用在途请求，避免每次按方向键都中断重下整张图。
+            if (activeUrl != null && activeUrl != slot.sheetUrl) {
+                callToCancel = activeCall
+                activeCall = null
+                activeUrl = null
+            } else {
+                callToCancel = null
+            }
+            nextTicket
+        }
+        callToCancel?.cancel()
         worker.execute {
             if (destroyed || ticket != requestGeneration) return@execute
             val hit = synchronized(lock) { cache[slot.sheetUrl]?.let { crop(it, slot) } }
             val frame = if (hit != null) hit else {
-                val sheet = fetchSheet(slot.sheetUrl, ticket)
+                val sheet = fetchSheet(slot.sheetUrl)
                 synchronized(lock) {
                     if (sheet == null) null
-                    else if (destroyed || ticket != requestGeneration ||
+                    else if (destroyed ||
                         sheet.allocationByteCount.toLong() !in 1..policy.previewBytes ||
                         sheet.width.toLong() * sheet.height > policy.previewPixels) {
                         sheet.recycle()
@@ -79,7 +94,7 @@ internal class SeekPreviewStrip(private val http: OkHttpClient, private val poli
                             cache.values.sumOf { it.allocationByteCount.toLong() } > policy.previewBytes) {
                             cache.remove(cache.keys.first())?.recycle()
                         }
-                        crop(sheet, slot)
+                        if (ticket == requestGeneration) crop(sheet, slot) else null
                     }
                 }
             }
@@ -90,11 +105,12 @@ internal class SeekPreviewStrip(private val http: OkHttpClient, private val poli
         }
     }
 
-    private fun fetchSheet(url: String, ticket: Long): Bitmap? = runCatching {
+    private fun fetchSheet(url: String): Bitmap? = runCatching {
         val call = http.newCall(Request.Builder().url(url).build())
         synchronized(lock) {
-            if (destroyed || ticket != requestGeneration) return@runCatching null
+            if (destroyed) return@runCatching null
             activeCall = call
+            activeUrl = url
         }
         try {
             call.execute().use { response ->
@@ -112,7 +128,8 @@ internal class SeekPreviewStrip(private val http: OkHttpClient, private val poli
                 while (((width + sample - 1L) / sample) * ((height + sample - 1L) / sample) > policy.previewPixels) {
                     sample *= 2
                 }
-                if (ticket != requestGeneration) return@use null
+                val stillRelevant = synchronized(lock) { !destroyed && activeCall === call && activeUrl == url }
+                if (!stillRelevant) return@use null
                 val opts = BitmapFactory.Options().apply {
                     inPreferredConfig = Bitmap.Config.RGB_565
                     inSampleSize = sample
@@ -120,7 +137,12 @@ internal class SeekPreviewStrip(private val http: OkHttpClient, private val poli
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             }
         } finally {
-            synchronized(lock) { if (activeCall === call) activeCall = null }
+            synchronized(lock) {
+                if (activeCall === call) {
+                    activeCall = null
+                    activeUrl = null
+                }
+            }
         }
     }.getOrNull()
 
@@ -148,6 +170,7 @@ internal class SeekPreviewStrip(private val http: OkHttpClient, private val poli
     fun cancelPending() {
         val call = synchronized(lock) {
             requestGeneration++
+            activeUrl = null
             activeCall.also { activeCall = null }
         }
         call?.cancel()

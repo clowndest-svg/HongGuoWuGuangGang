@@ -28,8 +28,8 @@ android {
         if (!legacyAudio) minSdk = 23
         buildConfigField("boolean", "LEGACY_AUDIO", legacyAudio.toString())
         targetSdk = 36
-        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 71
-        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.16.50"
+        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 76
+        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.16.55"
     }
     // Publish explicit ARM installer choices plus a universal updater fallback.
     splits {
@@ -65,7 +65,7 @@ android {
     buildTypes {
         getByName("debug") {
             applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug.20261114"
+            versionNameSuffix = "-debug"
             manifestPlaceholders["appLabel"] = "红果短剧TV(调试)"
         }
         getByName("release") {

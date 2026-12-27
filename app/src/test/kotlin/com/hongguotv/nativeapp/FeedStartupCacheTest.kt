@@ -384,7 +384,7 @@ class FeedStartupCacheTest {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val cache = FeedStartupCache(controller.get()) { 1000L }
         cache.save("guest", "recommend", page.copy(trialHints = mapOf("101" to TrialHint("10101", 2))))
-        val paths = mutableListOf<String>()
+        val paths = java.util.concurrent.CopyOnWriteArrayList<String>()
         val transport = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             paths += request.url.encodedPath

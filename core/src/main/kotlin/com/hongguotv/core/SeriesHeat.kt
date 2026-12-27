@@ -6,32 +6,42 @@ import org.json.JSONObject
 
 /** 剧目爆火热度信息：[score] 为统一比较分值（越大越火），[label] 为界面展示文案。 */
 data class SeriesHeat(val score: Long, val label: String = "") {
-    /** 是否为适合直接展示在海报角标的真实人气标签（过滤 <1万 的杂乱小计数如「1021次播放」）。 */
+    /** 是否为适合直接展示在海报角标的真实人气标签（过滤 <1万 的杂乱小计数及含「亿/万」字样的普通剧名/副标题）。 */
     fun isDisplayablePopularity(): Boolean {
         val clean = label.trim()
         if (clean.isEmpty()) return false
-        if (clean.contains("万") || clean.contains("亿") || clean.contains("TOP") || clean.endsWith("分")) {
+        if (DISPLAYABLE_POPULARITY_REGEX.containsMatchIn(clean)) {
             return true
         }
         return HeatParser.parseHeatNumber(clean) >= 10_000L
+    }
+
+    companion object {
+        private val DISPLAYABLE_POPULARITY_REGEX =
+            Regex(
+                """(?:[0-9]+(?:\.[0-9]+)?\s*(?:亿|万|w)|TOP\s*[0-9]+|[0-9]+(?:\.[0-9]+)?\s*分$)""",
+                RegexOption.IGNORE_CASE,
+            )
     }
 }
 
 /** 从上游剧集/榜单/搜索 JSON 节点提取热度数值与可读热度标签。 */
 object HeatParser {
-    private val numberUnitRegex = Regex("([0-9]+(?:\\.[0-9]+)?)\\s*(亿|万|w|k|热度|分)?", RegexOption.IGNORE_CASE)
+    private val numberUnitRegex = Regex("""([0-9]+(?:\.[0-9]+)?)\s*(亿|万|w|k|热度|分)?""", RegexOption.IGNORE_CASE)
 
     fun parseHeatNumber(text: String): Long {
         val clean = text.trim()
         if (clean.isEmpty()) return 0L
-        val match = numberUnitRegex.find(clean) ?: return 0L
+        val matches = numberUnitRegex.findAll(clean).toList()
+        if (matches.isEmpty()) return 0L
+        val match = matches.firstOrNull { it.groupValues[2].isNotEmpty() } ?: matches.first()
         val rawNum = match.groupValues[1].toDoubleOrNull() ?: return 0L
         val unit = match.groupValues[2].lowercase(Locale.ROOT)
-        val scaled = when {
-            unit == "亿" || clean.contains("亿") -> rawNum * 100_000_000.0
-            unit == "万" || unit == "w" || clean.contains("万") -> rawNum * 10_000.0
-            unit == "k" -> rawNum * 1_000.0
-            unit == "分" || (rawNum in 0.1..10.0 && clean.contains("分")) -> rawNum * 100.0
+        val scaled = when (unit) {
+            "亿" -> rawNum * 100_000_000.0
+            "万", "w" -> rawNum * 10_000.0
+            "k" -> rawNum * 1_000.0
+            "分" -> rawNum * 100.0
             else -> rawNum
         }
         return scaled.toLong().coerceAtLeast(0L)
@@ -63,7 +73,8 @@ object HeatParser {
             }
         }
 
-        val textKeys = listOf("heatText", "hot_desc", "series_heat", "scoreText", "rec_text", "sub_info", "sub_title")
+        // 仅检查明确表示热度/评分的指标字段，绝不把 sub_title / rec_text / sub_info 等剧情文案误当热度。
+        val textKeys = listOf("heatText", "hot_desc", "series_heat", "scoreText")
         val numericKeys = listOf(
             "hot_value" to "热度",
             "series_heat" to "热度",

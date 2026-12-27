@@ -1,7 +1,11 @@
 package com.hongguotv.nativeapp
 
 import android.app.Activity
+import android.graphics.Color
+import android.view.KeyEvent
+import android.view.View
 import android.widget.TextView
+import androidx.core.graphics.ColorUtils
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -12,7 +16,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21, 26], qualifiers = "w960dp-h540dp-land-mdpi")
 class CatalogShellTest {
-    @Test fun upAtContentTopReturnsToSelectedColumnAndRightRestoresPosition() {
+    @Test fun upAtContentTopReturnsToSelectedChannelAndDownRestoresPosition() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         var navigated = -1
         val shell = CatalogShell(controller.get()) { navigated = it }
@@ -21,60 +25,77 @@ class CatalogShellTest {
             shell.select(2)
             val content = TextView(controller.get()).apply {
                 isFocusable = true
-                id = android.view.View.generateViewId()
+                id = View.generateViewId()
                 nextFocusUpId = id
             }
             shell.body.addView(content)
-            shell.measure(android.view.View.MeasureSpec.makeMeasureSpec(960, android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec(540, android.view.View.MeasureSpec.EXACTLY))
+            shell.measure(
+                View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(540, View.MeasureSpec.EXACTLY),
+            )
             shell.layout(0, 0, 960, 540)
             content.requestFocus()
-            fun key(code: Int) { shell.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code)) }
-            key(android.view.KeyEvent.KEYCODE_DPAD_UP)
+            fun key(code: Int) { shell.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code)) }
+            key(KeyEvent.KEYCODE_DPAD_UP)
             assertTrue(shell.navigation[2].hasFocus())
-            key(android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+            key(KeyEvent.KEYCODE_DPAD_DOWN)
             assertTrue(content.hasFocus())
-            key(android.view.KeyEvent.KEYCODE_DPAD_UP)
-            key(android.view.KeyEvent.KEYCODE_DPAD_DOWN)
+            key(KeyEvent.KEYCODE_DPAD_UP)
+            key(KeyEvent.KEYCODE_DPAD_RIGHT)
             assertEquals(-1, navigated)
         } finally { controller.pause().stop().destroy() }
     }
 
     @Test
     @Config(qualifiers = "w640dp-h360dp-land-mdpi")
-    fun compactRailKeepsSettingsAndScanVisible() {
+    fun compactHeaderKeepsChannelAndUtilityBarVisible() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val shell = CatalogShell(controller.get()) {}
         try {
             controller.get().setContentView(shell)
-            shell.measure(android.view.View.MeasureSpec.makeMeasureSpec(640, android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec(360, android.view.View.MeasureSpec.EXACTLY))
+            shell.measure(
+                View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
+            )
             shell.layout(0, 0, 640, 360)
-            val settings = shell.navigation[6]
-            assertTrue(settings.bottom <= 360)
-            settings.requestFocus()
-            shell.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_UP))
-            assertEquals("扫码", (shell.findFocus() as TextView).text.toString())
-            assertTrue(shell.findFocus().bottom <= settings.top)
+            val recommend = shell.navigation[0]
+            assertTrue(recommend.bottom <= 360)
+            recommend.requestFocus()
+            shell.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP))
+            val focused = shell.findFocus() as TextView
+            assertEquals("扫码", focused.text.toString())
+            val focusedLoc = IntArray(2)
+            val recLoc = IntArray(2)
+            focused.getLocationInWindow(focusedLoc)
+            recommend.getLocationInWindow(recLoc)
+            assertTrue(focusedLoc[1] + focused.height <= recLoc[1])
         } finally { controller.pause().stop().destroy() }
     }
 
-    @Test fun scanAboveSettingsOpensPhoneControlWithoutChangingSelectedPage() {
+    @Test fun utilityBarScanAndSearchWorkWithoutBreakingSelection() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
-        var anchor: android.view.View? = null
+        var anchor: View? = null
         var navigated = -1
         val shell = CatalogShell(controller.get(), phone = { anchor = it }) { navigated = it }
         try {
             controller.get().setContentView(shell)
             shell.select(7)
-            shell.navigation[6].requestFocus()
-            shell.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_UP))
+            shell.navigation[0].requestFocus()
+            shell.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP))
             val scan = shell.findFocus() as TextView
             assertEquals("扫码", scan.text.toString())
             scan.performClick()
             assertSame(scan, anchor)
             assertEquals(-1, navigated)
             assertTrue(shell.navigation[7].isSelected)
-            shell.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN))
-            assertTrue(shell.navigation[6].hasFocus())
+            shell.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT))
+            assertEquals("搜剧", (shell.findFocus() as TextView).text.toString())
+            shell.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN))
+            assertTrue(shell.navigation[7].hasFocus())
+            // 在观看历史(4)页时，点击「在追」频道应能切回收藏(3)页。
+            shell.select(4)
+            shell.navigation[3].performClick()
+            assertEquals(3, navigated)
         } finally { controller.pause().stop().destroy() }
     }
 
@@ -100,7 +121,8 @@ class CatalogShellTest {
             assertEquals(ids, shell.navigation.map { it.id })
             assertTrue(tab.hasFocus())
             assertTrue(tab.isSelected)
-            assertEquals(TvStyle.background, tab.currentTextColor)
+            assertEquals(TvStyle.onAccent, tab.currentTextColor)
+            assertTrue(ColorUtils.calculateContrast(tab.currentTextColor, TvStyle.accent) >= 4.5)
             assertFalse(shell.navigation[0].isSelected)
         } finally { activity.pause().stop().destroy() }
     }

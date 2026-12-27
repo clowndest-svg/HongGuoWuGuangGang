@@ -29,40 +29,62 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
-/** Credentials stay in an Android Keystore encrypted partition, outside library exports. */
-private class AccountStore(private val context: Context) {
-    private val prefs = context.getSharedPreferences("cloud_account_secure", Context.MODE_PRIVATE)
-    private val alias = "hongguotv.cloud.account.v1"
+internal interface AccountKeyBackend {
+    fun loadOrCreateAesKey(alias: String): SecretKey
 
+    fun loadOrCreateLegacyKey(
+        rsaAlias: String,
+        wrappedKey: String?,
+        saveWrappedKey: (String) -> Unit,
+    ): SecretKey
+
+    fun deleteAliases(vararg aliases: String)
+}
+
+private class AndroidKeyStoreBackend(private val appContext: Context) : AccountKeyBackend {
     // Android 5 使用 Keystore RSA 包装随机 AES 密钥；磁盘不保存明文密钥。
     @Suppress("DEPRECATION")
-    private fun legacyKey(): SecretKey {
+    override fun loadOrCreateLegacyKey(
+        rsaAlias: String,
+        wrappedKey: String?,
+        saveWrappedKey: (String) -> Unit,
+    ): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val rsaAlias = "$alias.rsa"
-        val wrapped = prefs.getString("wrapped_key", null)
         if (!store.containsAlias(rsaAlias)) {
-            check(wrapped == null) { "账号加密密钥已丢失，请重新登录" }
+            check(wrappedKey == null) { "账号加密密钥已丢失，请重新登录" }
             val start = java.util.Calendar.getInstance()
             val end = java.util.Calendar.getInstance().apply { add(java.util.Calendar.YEAR, 30) }
             java.security.KeyPairGenerator.getInstance("RSA", "AndroidKeyStore").apply {
-                initialize(android.security.KeyPairGeneratorSpec.Builder(context)
-                    .setAlias(rsaAlias).setSubject(javax.security.auth.x500.X500Principal("CN=HongguoTV"))
-                    .setSerialNumber(java.math.BigInteger.ONE).setStartDate(start.time).setEndDate(end.time).build())
+                initialize(
+                    android.security.KeyPairGeneratorSpec.Builder(appContext)
+                        .setAlias(rsaAlias)
+                        .setSubject(javax.security.auth.x500.X500Principal("CN=HongguoTV"))
+                        .setSerialNumber(java.math.BigInteger.ONE)
+                        .setStartDate(start.time)
+                        .setEndDate(end.time)
+                        .build()
+                )
             }.generateKeyPair()
         }
         val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
-        if (wrapped != null) {
-            cipher.init(Cipher.DECRYPT_MODE, store.getKey(rsaAlias, null))
-            return javax.crypto.spec.SecretKeySpec(cipher.doFinal(Base64.decode(wrapped, Base64.NO_WRAP)), "AES")
+        if (wrappedKey != null) {
+            val privateKey = store.getKey(rsaAlias, null)
+                ?: throw IllegalStateException("账号加密私钥已损坏")
+            cipher.init(Cipher.DECRYPT_MODE, privateKey)
+            return javax.crypto.spec.SecretKeySpec(
+                cipher.doFinal(Base64.decode(wrappedKey, Base64.NO_WRAP)),
+                "AES",
+            )
         }
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        cipher.init(Cipher.ENCRYPT_MODE, store.getCertificate(rsaAlias).publicKey)
-        check(prefs.edit().putString("wrapped_key", Base64.encodeToString(cipher.doFinal(key.encoded), Base64.NO_WRAP)).commit())
+        val publicKey = store.getCertificate(rsaAlias)?.publicKey
+            ?: throw IllegalStateException("账号加密证书已损坏")
+        cipher.init(Cipher.ENCRYPT_MODE, publicKey)
+        saveWrappedKey(Base64.encodeToString(cipher.doFinal(key.encoded), Base64.NO_WRAP))
         return key
     }
 
-    private fun key(): SecretKey {
-        if (android.os.Build.VERSION.SDK_INT < 23 || prefs.contains("wrapped_key")) return legacyKey()
+    override fun loadOrCreateAesKey(alias: String): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey(alias, null) as? SecretKey)?.let {
             return it
@@ -82,7 +104,62 @@ private class AccountStore(private val context: Context) {
             .generateKey()
     }
 
-    private fun usesLegacyKey() = android.os.Build.VERSION.SDK_INT < 23 || prefs.contains("wrapped_key")
+    override fun deleteAliases(vararg aliases: String) {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        for (name in aliases) {
+            runCatching {
+                if (store.containsAlias(name)) store.deleteEntry(name)
+            }
+        }
+    }
+}
+
+/** Credentials stay in an Android Keystore encrypted partition, outside library exports. */
+internal open class AccountStore(
+    context: Context,
+    private val sdkInt: Int = android.os.Build.VERSION.SDK_INT,
+    private val backend: AccountKeyBackend =
+        AndroidKeyStoreBackend(context.applicationContext ?: context),
+) {
+    private val appContext = context.applicationContext ?: context
+    private val prefs = appContext.getSharedPreferences("cloud_account_secure", Context.MODE_PRIVATE)
+    private val alias = "hongguotv.cloud.account.v1"
+
+    private fun usesLegacyKey() = sdkInt < 23 || prefs.contains("wrapped_key")
+
+    private fun key(): SecretKey {
+        if (usesLegacyKey()) {
+            return backend.loadOrCreateLegacyKey(
+                rsaAlias = "$alias.rsa",
+                wrappedKey = prefs.getString("wrapped_key", null),
+            ) { encoded ->
+                check(prefs.edit().putString("wrapped_key", encoded).commit()) {
+                    "保存账号密钥失败"
+                }
+            }
+        }
+        return backend.loadOrCreateAesKey(alias)
+    }
+
+    private fun isRecoverableKeyFailure(error: Throwable): Boolean =
+        error is java.security.GeneralSecurityException ||
+            error is java.security.ProviderException ||
+            error is IllegalStateException ||
+            error is IllegalArgumentException
+
+    private fun resetCorruptedKeyMaterial() {
+        runCatching { backend.deleteAliases(alias, "$alias.rsa") }
+        if (!prefs.edit().clear().commit()) {
+            android.util.Log.w("HongguoTV", "AccountStore failed to clear corrupted preferences")
+        }
+    }
+
+    private fun encryptSession(credentials: AccountCredentials): ByteArray =
+        AccountCipher.encrypt(
+            credentials.toJson().toByteArray(Charsets.UTF_8),
+            key(),
+            usesLegacyKey(),
+        )
 
     fun read(): AccountCredentials? {
         val raw = prefs.getString("session", null) ?: return null
@@ -91,13 +168,28 @@ private class AccountStore(private val context: Context) {
     }
 
     fun save(credentials: AccountCredentials) {
-        val raw = AccountCipher.encrypt(credentials.toJson().toByteArray(Charsets.UTF_8), key(), usesLegacyKey())
+        if (sdkInt >= 23 && prefs.contains("wrapped_key")) {
+            check(prefs.edit().remove("wrapped_key").commit()) { "清除旧密钥标记失败" }
+            runCatching { backend.deleteAliases("$alias.rsa") }
+        }
+        val raw =
+            try {
+                encryptSession(credentials)
+            } catch (error: Throwable) {
+                if (!isRecoverableKeyFailure(error)) throw error
+                android.util.Log.w(
+                    "HongguoTV",
+                    "AccountStore key failure (${error.javaClass.simpleName}), resetting keystore and retrying once",
+                )
+                resetCorruptedKeyMaterial()
+                encryptSession(credentials)
+            }
         check(prefs.edit().putString("session", Base64.encodeToString(raw, Base64.NO_WRAP)).commit()) {
             "保存登录态失败"
         }
     }
 
-    fun clear() {
+    open fun clear() {
         check(prefs.edit().clear().commit()) { "清除登录态失败" }
     }
 }
@@ -134,13 +226,14 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             .build()
     private val client = CloudAccountClient(http)
     @Volatile private var closed = false
-    // passport 短信登录沿用默认重定向策略（与网页登录的 no-redirect 客户端分开）。
+    // passport 短信登录允许同协议重定向，但禁止 HTTPS 降级为明文 HTTP。
     private val phoneHttp =
         okhttp3.OkHttpClient.Builder()
             .dns(com.hongguotv.core.ResilientDns.shared)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .callTimeout(30, TimeUnit.SECONDS)
+            .followSslRedirects(false)
             .addInterceptor { chain ->
                 if (closed) throw java.io.InterruptedIOException("登录已取消")
                 chain.proceed(chain.request())
@@ -149,6 +242,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     private val store = AccountStore(activity)
     private val phoneRetryGate = PhoneLogin.RetryGate { android.os.SystemClock.elapsedRealtime() }
     @Volatile private var generation = 0
+    private var reservationEpoch = 0
     private var accountRestored = false
     private var accountRestoreFailed = false
     private var credentials: AccountCredentials? = null
@@ -157,6 +251,8 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     private var historyLoaded = false
     private val acceptedReservations = mutableSetOf<String>()
     private val pendingReservations = mutableSetOf<String>()
+    internal var reservationGuard =
+        ReservationSuppressionGuard(clockMs = { android.os.SystemClock.elapsedRealtime() })
     private var favorites = FavoriteState()
     private val unconfirmedFavorites = mutableMapOf<String, Boolean>()
     private var reservations = emptyMap<Boolean, ReservationState>()
@@ -213,50 +309,76 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         if (signedIn) reservations[online] ?: ReservationState()
         else ReservationState(message = "未登录")
 
-    fun reservationLabel(work: RelatedWork): String =
-        when {
+    fun reservationLabel(work: RelatedWork): String {
+        val key = normalizeReservationKey(work.series.id)
+        return when {
             !signedIn -> "登录后预约"
-            reservationState(false).rows.any { CloudAccountClient.reservationMatches(it, work.series.id) } ||
-                reservationState(true).rows.any { CloudAccountClient.reservationMatches(it, work.series.id) } -> "已预约"
-            work.series.id in pendingReservations -> "预约中…"
-            work.series.id in acceptedReservations -> "已提交"
+            reservationState(false).rows.any { CloudAccountClient.reservationMatches(it, key) } ||
+                reservationState(true).rows.any { CloudAccountClient.reservationMatches(it, key) } -> "已预约"
+            key in pendingReservations -> "预约中…"
+            key in acceptedReservations -> "已提交"
             else -> "预约"
         }
+    }
 
     fun reserve(work: RelatedWork, done: (String) -> Unit) {
         val account = credentials ?: run { show(); done("请先登录"); return }
         if (busy || closed) { done("正在处理，请稍候"); return }
         if (reservationLabel(work) == "已预约") { done("已预约"); return }
-        val submitted = work.series.id in acceptedReservations
+        val key = normalizeReservationKey(work.series.id)
+        val submitted = key in acceptedReservations
         val token = generation
-        pendingReservations += work.series.id
+        val epoch = ++reservationEpoch
+        pendingReservations += key
+        reservationGuard.clear(key, work.series.id)
         task(
             {
                 if (!submitted) client.reserve(account, work)
                 // Verify automatically, with one bounded retry for eventual consistency.
-                var rows: List<CloudReservation>? = null
+                var page: ReservationPage? = null
                 for (attempt in 0..1) {
                     if (closed || token != generation) break
                     if (attempt > 0) Thread.sleep(750)
                     if (closed || token != generation) break
-                    rows = runCatching { client.reservations(account, false) }.getOrNull() ?: rows
-                    if (rows.orEmpty().any { CloudAccountClient.reservationMatches(it, work.series.id) }) break
+                    page = runCatching { client.reservationsPage(account, false, offset = 0, limit = 20) }.getOrNull() ?: page
+                    if (page?.rows.orEmpty().any { CloudAccountClient.reservationMatches(it, key) }) break
                 }
-                rows
+                page
             },
-            { rows ->
-                pendingReservations -= work.series.id
-                acceptedReservations += work.series.id
-                if (rows != null) reservations = reservations + (false to ReservationState(
-                    rows, loaded = true, message = "已读取 ${rows.size} 部预约记录"))
+            { page ->
+                pendingReservations -= key
+                acceptedReservations += key
+                if (page != null && epoch == reservationEpoch) {
+                    val prev = reservationState(false)
+                    val filteredPage = reservationGuard.filterRows(page.rows)
+                    val merged =
+                        if (prev.rows.size > 20) {
+                            val freshIds = filteredPage.map { normalizeReservationKey(it.series.id) }.toSet()
+                            filteredPage +
+                                reservationGuard.filterRows(prev.rows).filterNot {
+                                    normalizeReservationKey(it.series.id) in freshIds
+                                }
+                        } else {
+                            filteredPage
+                        }
+                    val preservedHasMore = if (prev.rows.size > 20) prev.hasMore else page.hasMore
+                    reservations = reservations + (false to ReservationState(
+                        rows = merged,
+                        loading = false,
+                        loaded = true,
+                        hasMore = preservedHasMore,
+                        message = "已读取 ${merged.size} 部预约记录",
+                    ))
+                }
                 val confirmed = reservationLabel(work) == "已预约"
-                if (confirmed) acceptedReservations -= work.series.id
+                if (confirmed) acceptedReservations -= key
                 notifyReservationsSnapshot()
                 changed()
                 done(if (confirmed) "已预约" else "预约已提交")
             },
             {
-                pendingReservations -= work.series.id
+                reservations = reservations.mapValues { (_, state) -> state.copy(loading = false) }
+                pendingReservations -= key
                 changed()
                 done("预约未完成，请重试")
             },
@@ -369,64 +491,76 @@ class AccountController(private val activity: Activity, private val play: (Cloud
 
     fun unreserve(seriesId: String, done: (String) -> Unit) {
         val account = credentials ?: run { show(); done("请先登录"); return }
-        if (closed) { done("当前状态不可操作"); return }
-        val cleanId = seriesId.removePrefix("reservation:")
+        if (busy || closed) { done("正在处理，请稍候"); return }
+        val cleanId = normalizeReservationKey(seriesId)
         val existing = (reservationState(false).rows + reservationState(true).rows)
             .firstOrNull { CloudAccountClient.reservationMatches(it, seriesId) }
-        val itemId = existing?.itemId?.takeIf { it.matches(Regex("[0-9]{1,19}")) }.orEmpty()
+        val itemId = existing?.itemId?.let(::normalizeReservationKey)
+            ?.takeIf { it.matches(Regex("[0-9]{1,19}")) }.orEmpty()
         val itemType = existing?.itemType?.takeIf { it > 0 } ?: 3
-        val primaryId = itemId.ifEmpty { seriesId }
-        val alternateId = if (itemId.isNotEmpty() && itemId != cleanId) cleanId else ""
+        val primaryId = itemId.ifEmpty { cleanId.ifEmpty { seriesId } }
+        val alternateId = if (itemId.isNotEmpty() && itemId != cleanId) cleanId else null
         val token = generation
+        val epoch = ++reservationEpoch
         task(
             {
-                client.unreserve(account, primaryId, itemType)
-                fun fetchBoth() =
-                    runCatching { client.reservationsPage(account, false) }.getOrNull() to
-                        runCatching { client.reservationsPage(account, true) }.getOrNull()
-                fun matchesAny(rows: List<CloudReservation>) =
-                    rows.any { row ->
-                        CloudAccountClient.reservationMatches(row, seriesId) ||
-                            (itemId.isNotEmpty() && CloudAccountClient.reservationMatches(row, itemId))
-                    }
-                var pages = fetchBoth()
-                val stillThere = matchesAny(pages.first?.rows.orEmpty() + pages.second?.rows.orEmpty())
-                if (stillThere && !closed && token == generation) {
-                    if (alternateId.isNotEmpty()) runCatching { client.unreserve(account, alternateId, 3) }
-                    Thread.sleep(750)
-                    if (!closed && token == generation) pages = fetchBoth()
-                }
-                pages
+                client.unreserveWithReadback(
+                    credentials = account,
+                    seriesId = primaryId,
+                    alternateId = alternateId,
+                    itemType = itemType,
+                    limit = 20,
+                    readbackDelayMs = 750L,
+                    onSleep = { ms -> if (!closed && token == generation) Thread.sleep(ms) },
+                )
             },
-            { (pendingPage, onlinePage) ->
+            { result ->
                 if (closed || token != generation) return@task
+                if (epoch != reservationEpoch) return@task
                 acceptedReservations -= cleanId
                 acceptedReservations -= seriesId
                 if (itemId.isNotEmpty()) acceptedReservations -= itemId
-                fun filterOut(rows: List<CloudReservation>) = rows.filterNot { row ->
+                if (itemId.isNotEmpty()) reservationGuard.markUnreserved(cleanId, seriesId, itemId)
+                else reservationGuard.markUnreserved(cleanId, seriesId)
+
+                fun matchesTarget(row: CloudReservation): Boolean =
                     CloudAccountClient.reservationMatches(row, seriesId) ||
                         (itemId.isNotEmpty() && CloudAccountClient.reservationMatches(row, itemId))
+
+                fun mergeGroup(prev: ReservationState, page: ReservationPage?): ReservationState {
+                    val baseRows =
+                        when {
+                            page == null -> prev.rows
+                            prev.rows.size > 20 -> {
+                                val freshIds = page.rows.map { normalizeReservationKey(it.series.id) }.toSet()
+                                page.rows + prev.rows.filterNot {
+                                    normalizeReservationKey(it.series.id) in freshIds
+                                }
+                            }
+                            else -> page.rows
+                        }
+                    val filtered = reservationGuard.filterRows(baseRows).filterNot(::matchesTarget)
+                    val preservedHasMore =
+                        if (page != null && prev.rows.size <= 20) page.hasMore else prev.hasMore
+                    return ReservationState(
+                        rows = filtered,
+                        loading = false,
+                        loaded = prev.loaded || page != null,
+                        hasMore = preservedHasMore,
+                        message = "已读取 ${filtered.size} 部预约记录",
+                    )
                 }
-                val updatedPending = filterOut(pendingPage?.rows ?: reservationState(false).rows)
-                val updatedOnline = filterOut(onlinePage?.rows ?: reservationState(true).rows)
-                reservations = reservations +
-                    (false to ReservationState(
-                        updatedPending,
-                        loaded = true,
-                        hasMore = pendingPage?.hasMore ?: reservationState(false).hasMore,
-                        message = "已读取 ${updatedPending.size} 部预约记录",
-                    )) +
-                    (true to ReservationState(
-                        updatedOnline,
-                        loaded = reservationState(true).loaded || onlinePage != null,
-                        hasMore = onlinePage?.hasMore ?: reservationState(true).hasMore,
-                        message = "已读取 ${updatedOnline.size} 部预约记录",
-                    ))
+
+                val updatedPending = mergeGroup(reservationState(false), result.pending)
+                val updatedOnline = mergeGroup(reservationState(true), result.online)
+                reservations = reservations + (false to updatedPending) + (true to updatedOnline)
                 notifyReservationsSnapshot()
                 changed()
-                done("已取消预约")
+                done(if (result.confirmed) "已取消预约" else "取消预约已提交，正在同步")
             },
             {
+                reservations = reservations.mapValues { (_, state) -> state.copy(loading = false) }
+                changed()
                 done("取消预约失败，请重试")
             },
         )
@@ -437,6 +571,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         val current = reservationState(online)
         if (closed || current.loading || !current.hasMore) return
         val token = generation
+        val epoch = reservationEpoch
         val offset = current.rows.size
         reservations = reservations + (online to current.copy(loading = true, message = "正在加载更多预约…"))
         changed()
@@ -444,11 +579,14 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             if (closed || token != generation) return@execute
             val result = runCatching { client.reservationsPage(account, online, offset = offset, limit = 20) }
             main.post {
-                if (closed || token != generation) return@post
+                if (closed || token != generation || epoch != reservationEpoch) return@post
                 val before = reservationState(online)
                 reservations = reservations + (online to result.fold(
                     { page ->
-                        val merged = (before.rows + page.rows).distinctBy { it.series.id }
+                        val filteredIncoming = reservationGuard.filterRows(page.rows)
+                        val merged = (before.rows + filteredIncoming).distinctBy {
+                            normalizeReservationKey(it.series.id)
+                        }
                         ReservationState(
                             merged,
                             loaded = true,
@@ -469,8 +607,8 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         val pendingState = reservations[false]
         if (onlineState?.loaded == true || pendingState?.loaded == true) {
             onReservationsUpdated?.invoke(
-                pendingState?.rows?.map { it.series.id.removePrefix("reservation:") }?.toSet().orEmpty(),
-                onlineState?.rows?.map { it.series.id }?.toSet().orEmpty(),
+                pendingState?.rows?.map { normalizeReservationKey(it.series.id) }?.toSet().orEmpty(),
+                onlineState?.rows?.map { normalizeReservationKey(it.series.id) }?.toSet().orEmpty(),
             )
         }
     }
@@ -479,6 +617,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         val account = credentials ?: return
         if (closed || reservations.values.any { it.loading }) return
         val token = generation
+        val epoch = ++reservationEpoch
         reservations =
             listOf(true, false).associateWith {
                 reservationState(it).copy(loading = true, message = "正在读取预约记录…")
@@ -486,34 +625,58 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         changed()
         // Independent results: failure in one category must not masquerade as an empty list.
         worker.execute {
-            for (online in listOf(true, false)) {
-                if (closed || token != generation) return@execute
-                val result = runCatching { client.reservationsPage(account, online, offset = 0, limit = 20) }
-                main.post {
-                    if (closed || token != generation) return@post
-                    val before = reservationState(online)
-                    reservations =
-                        reservations +
-                            (online to
-                                result.fold(
-                                    { page ->
-                                        ReservationState(
-                                            page.rows,
-                                            loaded = true,
-                                            hasMore = page.hasMore,
-                                            message = "已读取 ${page.rows.size} 部预约记录",
-                                        )
-                                    },
-                                    {
-                                        before.copy(
-                                            loading = false,
-                                            message = "读取失败：${safeError(it)}",
-                                        )
-                                    },
-                                ))
-                    notifyReservationsSnapshot()
-                    changed()
-                }
+            if (closed || token != generation) return@execute
+            val onlineResult = runCatching { client.reservationsPage(account, true, offset = 0, limit = 20) }
+            if (closed || token != generation) return@execute
+            val pendingResult = runCatching { client.reservationsPage(account, false, offset = 0, limit = 20) }
+            main.post {
+                if (closed || token != generation || epoch != reservationEpoch) return@post
+                val onlinePage = onlineResult.getOrNull()
+                val pendingPage = pendingResult.getOrNull()
+                val (filteredOnline, filteredPending) =
+                    if (onlinePage != null && pendingPage != null) {
+                        reservationGuard.filterAndReconcile(
+                            onlinePage.rows,
+                            pendingPage.rows,
+                            confirmedFullSnapshot = !onlinePage.hasMore && !pendingPage.hasMore,
+                        )
+                    } else {
+                        onlinePage?.let { reservationGuard.filterRows(it.rows) } to
+                            pendingPage?.let { reservationGuard.filterRows(it.rows) }
+                    }
+                val beforeOnline = reservationState(true)
+                val beforePending = reservationState(false)
+                val nextOnline =
+                    if (onlinePage != null && filteredOnline != null) {
+                        ReservationState(
+                            filteredOnline,
+                            loaded = true,
+                            hasMore = onlinePage.hasMore,
+                            message = "已读取 ${filteredOnline.size} 部预约记录",
+                        )
+                    } else {
+                        beforeOnline.copy(
+                            loading = false,
+                            message = "读取失败：${safeError(onlineResult.exceptionOrNull()!!)}",
+                        )
+                    }
+                val nextPending =
+                    if (pendingPage != null && filteredPending != null) {
+                        ReservationState(
+                            filteredPending,
+                            loaded = true,
+                            hasMore = pendingPage.hasMore,
+                            message = "已读取 ${filteredPending.size} 部预约记录",
+                        )
+                    } else {
+                        beforePending.copy(
+                            loading = false,
+                            message = "读取失败：${safeError(pendingResult.exceptionOrNull()!!)}",
+                        )
+                    }
+                reservations = reservations + (true to nextOnline) + (false to nextPending)
+                notifyReservationsSnapshot()
+                changed()
             }
         }
     }
@@ -763,7 +926,13 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                 .setView(column)
                 .setPositiveButton("登录", null)
                 .setNegativeButton("取消", null)
-                .setOnDismissListener { stopCountdown() }
+                .setOnDismissListener {
+                    stopCountdown()
+                    if (requestInFlight) {
+                        requestInFlight = false
+                        phoneHttp.dispatcher.cancelAll()
+                    }
+                }
                 .create()
                 .also {
                     phoneDialog = it
@@ -773,6 +942,10 @@ class AccountController(private val activity: Activity, private val play: (Cloud
 
         phoneDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
             if (requestInFlight) return@setOnClickListener
+            if (busy || closed) {
+                hint.text = "账号操作进行中，请稍候"
+                return@setOnClickListener
+            }
             val current = login
             val value = code.text.toString().trim()
             if (current == null) {
@@ -790,6 +963,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             task(
                 { validatePhoneAccount(current.verify(value)).also { store.save(it.first) } },
                 { (next, account) ->
+                    requestInFlight = false
                     dialog?.dismiss()
                     acceptAccount(next, account)
                 },
@@ -817,6 +991,10 @@ class AccountController(private val activity: Activity, private val play: (Cloud
 
         send.setOnClickListener {
             if (requestInFlight) return@setOnClickListener
+            if (busy || closed) {
+                hint.text = "账号操作进行中，请稍候"
+                return@setOnClickListener
+            }
             val typed = mobile.text.toString().trim()
             val number =
                 runCatching {
@@ -1031,6 +1209,8 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         reservations = emptyMap()
         acceptedReservations.clear()
         pendingReservations.clear()
+        reservationGuard.clearAll()
+        reservationEpoch++
         generation++
         status = "已登录，正在读取云端记录"
         lastUpload = 0
@@ -1246,6 +1426,10 @@ class AccountController(private val activity: Activity, private val play: (Cloud
 
     private fun showHistory() {
         if (!historyLoaded) {
+            if (busy || closed) {
+                toast("账号操作进行中，请稍候")
+                return
+            }
             val expected = generation
             showDialog(AlertDialog.Builder(activity).setTitle("云端继续观看")
                 .setMessage("正在读取观看记录…").setNegativeButton("取消", null))
@@ -1279,9 +1463,17 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     }
 
     private fun logout() {
+        val cleared = runCatching { store.clear() }
+        if (cleared.isFailure) {
+            status = "清除登录态失败，请重试退出"
+            changed()
+            toast(status)
+            return
+        }
         accountRestored = true
         accountRestoreFailed = false
         generation++
+        reservationEpoch++
         busy = false
         credentials = null
         profile = null
@@ -1292,16 +1484,15 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         reservations = emptyMap()
         acceptedReservations.clear()
         pendingReservations.clear()
+        reservationGuard.clearAll()
         pending = null
         lastProgress = null
         draining = false
         http.dispatcher.cancelAll()
+        phoneHttp.dispatcher.cancelAll()
         status = "已退出账号，自动同步已停止"
         changed()
-        worker.execute {
-            val result = runCatching { store.clear() }
-            main.post { toast(if (result.isSuccess) status else "清除登录态失败，请重试退出") }
-        }
+        toast(status)
     }
 
     fun upload(progress: CloudProgress, episodes: Int, force: Boolean) {

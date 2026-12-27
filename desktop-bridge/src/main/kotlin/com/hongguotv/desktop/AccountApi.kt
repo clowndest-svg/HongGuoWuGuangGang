@@ -10,12 +10,22 @@ import com.hongguotv.core.PhoneLogin
 import com.hongguotv.core.RelatedWork
 import com.hongguotv.core.RequestScope
 import com.hongguotv.core.WebLogin
+import com.hongguotv.core.normalizeReservationKey
 import java.io.Closeable
+import java.io.IOException
+import java.io.InterruptedIOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Base64
 import java.util.concurrent.Callable
+import java.util.concurrent.CancellationException
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,17 +39,73 @@ internal class AccountApi(
     http: OkHttpClient,
     private val local: LocalState,
 ) : Closeable {
+    private class CallGroup {
+        @Volatile var isCancelled: Boolean = false
+            private set
+        private val calls = mutableSetOf<Call>()
+
+        fun track(call: Call) {
+            val reject = synchronized(this) {
+                if (isCancelled) true else {
+                    calls += call
+                    false
+                }
+            }
+            if (reject) runCatching { call.cancel() }
+        }
+
+        fun untrack(call: Call) {
+            synchronized(this) { calls -= call }
+        }
+
+        fun cancelAll() {
+            val snapshot = synchronized(this) {
+                isCancelled = true
+                calls.toList().also { calls.clear() }
+            }
+            snapshot.forEach { runCatching { it.cancel() } }
+        }
+    }
+
+    private val activeCallGroup = ThreadLocal<CallGroup>()
+
+    private fun <T> withCallGroup(group: CallGroup, action: () -> T): T {
+        val previous = activeCallGroup.get()
+        activeCallGroup.set(group)
+        return try {
+            action()
+        } finally {
+            if (previous == null) activeCallGroup.remove() else activeCallGroup.set(previous)
+        }
+    }
+
     private val cloudPool = Executors.newFixedThreadPool(4) { r ->
         Thread(r, "hg-cloud-sync").apply { isDaemon = true }
     }
     private val accountFile = directory.resolve("account.json")
-    // Core 的账号调用直接执行 OkHttp，请求期限需覆盖多次串行访问。
-    private val accountHttp = http.newBuilder().addInterceptor { chain ->
-        RequestScope.ensureActive()
-        val limit = RequestScope.deadlineAtMost(System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(45))
-        chain.call().timeout().deadlineNanoTime(limit)
-        chain.proceed(chain.request())
-    }.build()
+    // Core 的账号调用直接执行 OkHttp，请求期限与父级 RequestScope 取消信号需覆盖全生命周期（含正文读取）。
+    private val accountHttp = http.newBuilder()
+        .eventListenerFactory(object : EventListener.Factory {
+            override fun create(target: Call): EventListener {
+                val group = activeCallGroup.get() ?: return EventListener.NONE
+                return object : EventListener() {
+                    override fun callStart(call: Call) = group.track(call)
+                    override fun callEnd(call: Call) = group.untrack(call)
+                    override fun callFailed(call: Call, ioe: IOException) = group.untrack(call)
+                    override fun canceled(call: Call) = group.untrack(call)
+                }
+            }
+        })
+        .addInterceptor { chain ->
+            RequestScope.ensureActive()
+            val call = chain.call()
+            val limit = RequestScope.deadlineAtMost(System.nanoTime() + TimeUnit.SECONDS.toNanos(45))
+            call.timeout().deadlineNanoTime(limit)
+            withScopeCancelHook({ call.cancel() }) {
+                chain.proceed(chain.request())
+            }
+        }
+        .build()
     private val phoneDispatcher = okhttp3.Dispatcher()
     // 官方 App Passport 短信通道需启用默认重定向，避免被 WebLogin 的无重定向限制干扰。
     private val phoneHttp = accountHttp.newBuilder()
@@ -267,52 +333,116 @@ internal class AccountApi(
         }
     }
 
+    private fun sleepWithScope(delayMs: Long) {
+        RequestScope.ensureActive()
+        if (delayMs <= 0L) return
+        val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delayMs)
+        while (true) {
+            RequestScope.ensureActive()
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(end - System.nanoTime())
+            if (remainingMs <= 0L) break
+            try {
+                Thread.sleep(minOf(remainingMs, 50L))
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw InterruptedIOException("请求已取消")
+            }
+        }
+        RequestScope.ensureActive()
+    }
+
     fun cloud(): JSONObject {
         val creds = credentials() ?: throw HttpFailure(401, "请先登录红果账号")
-        val deadline = RequestScope.deadlineAtMost(System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(45))
-        fun <T> task(block: () -> T) = cloudPool.submit(Callable {
-            RequestScope.withDeadline(deadline) {
-                runCatching { block() }.getOrNull()
+        RequestScope.ensureActive()
+        val deadline = RequestScope.deadlineAtMost(System.nanoTime() + TimeUnit.SECONDS.toNanos(45))
+        val childScope = RequestScope()
+        val childCalls = CallGroup()
+        val futures = mutableListOf<Future<*>>()
+
+        fun cancelChildren() {
+            childScope.cancel()
+            childCalls.cancelAll()
+            synchronized(futures) {
+                futures.forEach { if (!it.isDone) it.cancel(true) }
             }
-        })
-        val favFuture = task { client.favorites(creds) }
-        val histFuture = task { client.history(creds) }
-        val onlineFuture = task { client.reservationsPage(creds, online = true, offset = 0, limit = 30) }
-        val pendingFuture = task { client.reservationsPage(creds, online = false, offset = 0, limit = 30) }
-        try {
-            val favs = favFuture.get()
-            val hist = histFuture.get()
-            val online = onlineFuture.get()
-            val pending = pendingFuture.get()
-            verifyOwner(creds)
-            val merged = ((online?.rows.orEmpty()) + (pending?.rows.orEmpty())).distinctBy { it.series.id }
-            val hasMore = (online?.hasMore == true) || (pending?.hasMore == true)
-            return json(
-                "favorites" to JSONArray(favs.orEmpty().map { it.series.toJson() }),
-                "history" to JSONArray(hist.orEmpty().map {
-                    json(
-                        "series" to it.series.toJson(),
-                        "episodeIndex" to it.episodeIndex,
-                        "episodeId" to it.episodeId,
-                        "positionMs" to it.position,
-                        "updatedAt" to it.updatedAt,
-                    )
-                }),
-                "reservations" to JSONArray(merged.map(::reservationJson)),
-                "reservationsHasMore" to hasMore,
-                "onlineOffset" to online?.rows.orEmpty().size, "pendingOffset" to pending?.rows.orEmpty().size,
-                "partial" to (favs == null || hist == null || online == null || pending == null),
-                "favoritesOk" to (favs != null),
-                "historyOk" to (hist != null),
-                "onlineReservationsOk" to (online != null),
-                "pendingReservationsOk" to (pending != null),
-                "newlyOnlineIds" to JSONArray(),
-            )
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
-            throw java.io.InterruptedIOException("云端同步已取消")
-        } finally {
-            listOf(favFuture, histFuture, onlineFuture, pendingFuture).forEach { if (!it.isDone) it.cancel(true) }
+        }
+
+        fun <T> awaitChild(future: Future<T?>): T? {
+            val remaining = deadline - System.nanoTime()
+            if (remaining <= 0L) throw TimeoutException()
+            return try {
+                future.get(remaining, TimeUnit.NANOSECONDS)
+            } catch (e: ExecutionException) {
+                RequestScope.ensureActive()
+                if (childCalls.isCancelled) throw InterruptedIOException("云端同步已取消")
+                val cause = e.cause
+                if (cause is InterruptedIOException) throw cause
+                null
+            }
+        }
+
+        return withScopeCancelHook(::cancelChildren) {
+            fun <T> task(block: () -> T): Future<T?> {
+                val future = cloudPool.submit(Callable {
+                    childScope.run {
+                        RequestScope.withDeadline(deadline) {
+                            withCallGroup(childCalls) {
+                                runCatching { block() }.getOrNull()
+                            }
+                        }
+                    }
+                })
+                synchronized(futures) {
+                    if (childCalls.isCancelled) future.cancel(true) else futures += future
+                }
+                return future
+            }
+
+            val favFuture = task { client.favorites(creds) }
+            val histFuture = task { client.history(creds) }
+            val onlineFuture = task { client.reservationsPage(creds, online = true, offset = 0, limit = 30) }
+            val pendingFuture = task { client.reservationsPage(creds, online = false, offset = 0, limit = 30) }
+            try {
+                val favs = awaitChild(favFuture)
+                val hist = awaitChild(histFuture)
+                val online = awaitChild(onlineFuture)
+                val pending = awaitChild(pendingFuture)
+                RequestScope.ensureActive()
+                if (childCalls.isCancelled) throw InterruptedIOException("云端同步已取消")
+                verifyOwner(creds)
+                val merged = ((online?.rows.orEmpty()) + (pending?.rows.orEmpty())).distinctBy { it.series.id }
+                val hasMore = (online?.hasMore == true) || (pending?.hasMore == true)
+                json(
+                    "favorites" to JSONArray(favs.orEmpty().map { it.series.toJson() }),
+                    "history" to JSONArray(hist.orEmpty().map {
+                        json(
+                            "series" to it.series.toJson(),
+                            "episodeIndex" to it.episodeIndex,
+                            "episodeId" to it.episodeId,
+                            "positionMs" to it.position,
+                            "updatedAt" to it.updatedAt,
+                        )
+                    }),
+                    "reservations" to JSONArray(merged.map(::reservationJson)),
+                    "reservationsHasMore" to hasMore,
+                    "onlineOffset" to online?.rows.orEmpty().size, "pendingOffset" to pending?.rows.orEmpty().size,
+                    "partial" to (favs == null || hist == null || online == null || pending == null),
+                    "favoritesOk" to (favs != null),
+                    "historyOk" to (hist != null),
+                    "onlineReservationsOk" to (online != null),
+                    "pendingReservationsOk" to (pending != null),
+                    "newlyOnlineIds" to JSONArray(),
+                )
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw InterruptedIOException("云端同步已取消")
+            } catch (_: CancellationException) {
+                throw InterruptedIOException("云端同步已取消")
+            } catch (_: TimeoutException) {
+                throw InterruptedIOException("云端同步超时")
+            } finally {
+                cancelChildren()
+            }
         }
     }
 
@@ -344,7 +474,7 @@ internal class AccountApi(
         var rows: List<com.hongguotv.core.CloudFavorite>? = null
         var confirmed = false
         for (attempt in 0..1) {
-            if (attempt > 0) Thread.sleep(750)
+            if (attempt > 0) sleepWithScope(750L)
             rows = runCatching { client.favorites(creds) }.getOrNull() ?: rows
             if (rows != null && rows.any { it.series.id == s.id } == add) {
                 confirmed = true
@@ -372,7 +502,7 @@ internal class AccountApi(
         var pending: com.hongguotv.core.ReservationPage? = null
         var confirmed = false
         for (attempt in 0..1) {
-            if (attempt > 0) Thread.sleep(750)
+            if (attempt > 0) sleepWithScope(750L)
             pending = runCatching { client.reservationsPage(creds, online = false, offset = 0, limit = 30) }.getOrNull() ?: pending
             if (pending != null && pending.rows.any { CloudAccountClient.reservationMatches(it, work.series.id) }) {
                 confirmed = true
@@ -388,38 +518,25 @@ internal class AccountApi(
     fun unreserve(body: JSONObject): JSONObject {
         val creds = credentials() ?: throw HttpFailure(401, "请先登录红果账号")
         val seriesId = body.reservationId("seriesId")
-        val cleanSeries = seriesId.removePrefix("reservation:")
-        val itemId = body.optString("itemId").trim().takeIf { it.matches(Regex("[0-9]{1,19}")) }.orEmpty()
+        val cleanSeries = normalizeReservationKey(seriesId)
+        val itemId = normalizeReservationKey(body.optString("itemId"))
+            .takeIf { it.matches(Regex("[0-9]{1,19}")) }
+            .orEmpty()
         val itemType = body.optInt("itemType", 3).takeIf { it > 0 } ?: 3
-        val primaryId = itemId.ifEmpty { seriesId }
-        val alternateId = if (itemId.isNotEmpty() && itemId != cleanSeries) cleanSeries else ""
+        val primaryId = itemId.ifEmpty { cleanSeries }
+        val alternateId = cleanSeries.takeIf { itemId.isNotEmpty() && itemId != cleanSeries }
 
-        client.unreserve(creds, primaryId, itemType)
-        // 回读待上线与已上线两个分组确认取消已生效；若存在外层 item_id 与 series_id 差异则补发一次兜底。
-        fun fetchBoth(): Pair<com.hongguotv.core.ReservationPage?, com.hongguotv.core.ReservationPage?> =
-            runCatching { client.reservationsPage(creds, online = false, offset = 0, limit = 30) }.getOrNull() to
-                runCatching { client.reservationsPage(creds, online = true, offset = 0, limit = 30) }.getOrNull()
-
-        fun stillPresent(pages: Pair<com.hongguotv.core.ReservationPage?, com.hongguotv.core.ReservationPage?>): Boolean {
-            val all = pages.first?.rows.orEmpty() + pages.second?.rows.orEmpty()
-            return all.any { row ->
-                CloudAccountClient.reservationMatches(row, seriesId) ||
-                    (itemId.isNotEmpty() && CloudAccountClient.reservationMatches(row, itemId))
-            }
-        }
-
-        var pages = fetchBoth()
-        var confirmed = (pages.first != null || pages.second != null) && !stillPresent(pages)
-        if (!confirmed) {
-            if (alternateId.isNotEmpty()) {
-                runCatching { client.unreserve(creds, alternateId, 3) }
-            }
-            Thread.sleep(750)
-            pages = fetchBoth()
-            confirmed = (pages.first != null || pages.second != null) && !stillPresent(pages)
-        }
+        val result = client.unreserveWithReadback(
+            credentials = creds,
+            seriesId = primaryId,
+            alternateId = alternateId,
+            itemType = itemType,
+            limit = 30,
+            readbackDelayMs = 750L,
+            onSleep = ::sleepWithScope,
+        )
         verifyOwner(creds)
-        return json("ok" to true, "confirmed" to confirmed, "seriesId" to seriesId)
+        return json("ok" to true, "confirmed" to result.confirmed, "seriesId" to seriesId)
     }
 
     fun progress(body: JSONObject): JSONObject {
@@ -464,9 +581,12 @@ internal class AccountApi(
         "itemType" to row.itemType,
     )
 
+    internal fun isPhoneDispatcherShutdown(): Boolean = phoneDispatcher.executorService.isShutdown
+
     override fun close() {
         cancelLogin()
         phoneDispatcher.cancelAll()
+        phoneDispatcher.executorService.shutdownNow()
         cloudPool.shutdownNow()
     }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bridgeApi, visibleRelated, mergeSeries, mergeHistory, resolveCoverUrl, danmakuIndex, clampOffset, completedPlayback } from '../src/api/bridge.ts';
+import { bridgeApi, BridgeError, visibleRelated, mergeSeries, mergeHistory, resolveCoverUrl, danmakuIndex, clampOffset, completedPlayback } from '../src/api/bridge.ts';
 import { VideoEffectPipeline } from '../src/composables/useWebGlCas.ts';
 
 test('保留 4A 季序，过滤隐藏及重复预约，推荐翻页指向新增作品', () => {
@@ -85,4 +85,70 @@ test('封面地址代理重写与双端观看历史合并排序去重', () => {
 
   const guestOnly = mergeHistory(cloud, local, new Set(['3']), false);
   assert.deepEqual(guestOnly.map(r => r.series.id), ['1']);
+});
+
+test('BridgeClient 按调用作用域隔离 LatestRequest，拦截非 JSON 5xx 响应，并支持同步 keepalive 上报进度', async (t) => {
+  let configCalls = 0;
+  globalThis.window = {
+    location: { search: '' },
+    hongguoDesktop: {
+      getBridgeConfig: async () => {
+        configCalls++;
+        return { baseUrl: 'http://127.0.0.1:5050', token: 'tok-5050' };
+      },
+    },
+  };
+  t.after(() => {
+    bridgeApi.setBridgeConfig(null);
+    delete globalThis.window;
+  });
+
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    calls.push({ url: String(url), opts });
+    if (String(url).includes('/api/feed?source=real-drama')) {
+      return new Response('<html>502 Bad Gateway</html>', {
+        status: 502,
+        headers: { 'Content-Type': 'text/html' },
+      });
+    }
+    return Response.json({ items: [], hasMore: false, board: 'ALL', topics: [], positions: {} });
+  });
+
+  // 1) home-feed 与 tab-feed 作用域隔离，互不取消；同作用域仍取消旧请求
+  const homeFeedPromise = bridgeApi.getFeed('recommend', true, 'home-feed');
+  const tabFeedPromise = bridgeApi.getFeed('comic-drama', true, 'tab-feed');
+  const [homeRes, tabRes] = await Promise.all([homeFeedPromise, tabFeedPromise]);
+  assert.deepEqual(homeRes.items, []);
+  assert.deepEqual(tabRes.items, []);
+
+  const homeRank1 = bridgeApi.getRanking('ALL', true, 'home-ranking');
+  const tabRank = bridgeApi.getRanking('AI', false, 'tab-ranking');
+  await Promise.all([homeRank1, tabRank]);
+
+  const sameScopeFirst = bridgeApi.getFeed('recommend', false, 'home-feed');
+  const sameScopeSecond = bridgeApi.getFeed('comic-drama', false, 'home-feed');
+  await Promise.all([assert.rejects(sameScopeFirst, { name: 'AbortError' }), sameScopeSecond]);
+
+  // 2) 非 JSON 502 响应返回可读 BridgeError 而非 SyntaxError
+  await assert.rejects(
+    bridgeApi.getFeed('real-drama', false, 'tab-feed'),
+    (err) => err instanceof BridgeError && err.failure.code === 'HTTP_502' && err.failure.retryable === true,
+  );
+
+  // 3) 同步 keepalive 进度上报不触发异步 getBridgeConfig()
+  const callsBeforeKeepalive = configCalls;
+  const series = { id: 's1', title: '测试短剧', cover: '', description: '', badge: '', tags: '' };
+  const sent = bridgeApi.uploadProgressKeepalive(series, 'ep1', 2, 42000, 120000, 60);
+  assert.equal(sent, true);
+  assert.equal(configCalls, callsBeforeKeepalive, 'keepalive flush must use synchronous cached config');
+  const lastCall = calls[calls.length - 1];
+  assert.equal(lastCall.url, 'http://127.0.0.1:5050/api/account/progress');
+  assert.equal(lastCall.opts.keepalive, true);
+  assert.equal(lastCall.opts.headers.get('X-Bridge-Token'), 'tok-5050');
+  assert.equal(JSON.parse(lastCall.opts.body).positionMs, 42000);
+
+  // 清除缓存后返回 false
+  bridgeApi.setBridgeConfig(null);
+  assert.equal(bridgeApi.uploadProgressKeepalive(series, 'ep1', 2, 42000, 120000, 60), false);
 });

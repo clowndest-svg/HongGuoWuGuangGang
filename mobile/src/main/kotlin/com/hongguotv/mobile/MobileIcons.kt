@@ -15,6 +15,9 @@ import android.graphics.drawable.Drawable
  */
 internal object MobileIcons {
     enum class Kind {
+        HOME,
+        BILI_TV,
+        THEME,
         FEED,
         THEATER,
         LIBRARY,
@@ -96,6 +99,44 @@ internal object MobileIcons {
             canvas.save()
             canvas.translate(cx - 12f * s, cy - 12f * s)
             when (kind) {
+                Kind.HOME -> {
+                    val roof = path.apply {
+                        rewind()
+                        moveTo(3.8f * s, 11.2f * s)
+                        lineTo(12f * s, 4.2f * s)
+                        lineTo(20.2f * s, 11.2f * s)
+                    }
+                    canvas.drawPath(roof, strokePaint)
+                    val walls = path.apply {
+                        rewind()
+                        moveTo(6.2f * s, 10.2f * s)
+                        lineTo(6.2f * s, 19.5f * s)
+                        lineTo(17.8f * s, 19.5f * s)
+                        lineTo(17.8f * s, 10.2f * s)
+                    }
+                    canvas.drawPath(walls, strokePaint)
+                    canvas.drawLine(10.2f * s, 19.5f * s, 10.2f * s, 14.2f * s, strokePaint)
+                    canvas.drawLine(13.8f * s, 19.5f * s, 13.8f * s, 14.2f * s, strokePaint)
+                    canvas.drawLine(10.2f * s, 14.2f * s, 13.8f * s, 14.2f * s, strokePaint)
+                }
+                Kind.BILI_TV -> {
+                    canvas.drawLine(7.5f * s, 4f * s, 10.5f * s, 7.2f * s, strokePaint)
+                    canvas.drawLine(16.5f * s, 4f * s, 13.5f * s, 7.2f * s, strokePaint)
+                    canvas.drawRoundRect(rectFor(3.5f * s, 7.2f * s, 20.5f * s, 19.8f * s), 3.4f * s, 3.4f * s, strokePaint)
+                    canvas.drawLine(8.2f * s, 12.2f * s, 10.2f * s, 14.2f * s, strokePaint)
+                    canvas.drawLine(15.8f * s, 12.2f * s, 13.8f * s, 14.2f * s, strokePaint)
+                }
+                Kind.THEME -> {
+                    canvas.drawCircle(12f * s, 12f * s, 4.5f * s, strokePaint)
+                    canvas.drawLine(12f * s, 3.8f * s, 12f * s, 5.6f * s, strokePaint)
+                    canvas.drawLine(12f * s, 18.4f * s, 12f * s, 20.2f * s, strokePaint)
+                    canvas.drawLine(3.8f * s, 12f * s, 5.6f * s, 12f * s, strokePaint)
+                    canvas.drawLine(18.4f * s, 12f * s, 20.2f * s, 12f * s, strokePaint)
+                    canvas.drawLine(6.2f * s, 6.2f * s, 7.5f * s, 7.5f * s, strokePaint)
+                    canvas.drawLine(16.5f * s, 16.5f * s, 17.8f * s, 17.8f * s, strokePaint)
+                    canvas.drawLine(17.8f * s, 6.2f * s, 16.5f * s, 7.5f * s, strokePaint)
+                    canvas.drawLine(7.5f * s, 16.5f * s, 6.2f * s, 17.8f * s, strokePaint)
+                }
                 Kind.FEED -> {
                     canvas.drawCircle(12f * s, 12f * s, 9f * s, strokePaint)
                     val p = path.apply {

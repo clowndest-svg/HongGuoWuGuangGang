@@ -23,6 +23,7 @@ internal class PlaybackApi(
     private val repository: ContentRepository,
     private val inputs: MediaInputs,
     private val ffmpeg: Ffmpeg,
+    private val mediaHttp: okhttp3.OkHttpClient = streamingHttpClient(repository.http),
 ) : Closeable {
     internal class Session(val video: RemoteVideo, http: okhttp3.OkHttpClient? = null) : Closeable {
         val id: String = UUID.randomUUID().toString()
@@ -100,48 +101,67 @@ internal class PlaybackApi(
     }
 
     private val sessions = linkedMapOf<String, Session>()
-    private var closed = false
+    @Volatile private var closed = false
     private val reaper = timer("playback-expiry").apply {
         scheduleWithFixedDelay({ expire(System.nanoTime()) }, 1, 1, TimeUnit.MINUTES)
     }
 
-    private data class PrefetchedLadder(val ladder: StreamLadder, val includeVvc: Boolean, val expiresAtMs: Long)
-    private val prefetchedLadders = object : LinkedHashMap<String, PrefetchedLadder>(4, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PrefetchedLadder>?): Boolean = size > 2
+    private data class PrefetchKey(val episodeId: String, val maxQuality: Int, val includeVvc: Boolean)
+    private data class PrefetchedLadder(val ladder: StreamLadder, val expiresAtMs: Long)
+    private val prefetchedLadders = object : LinkedHashMap<PrefetchKey, PrefetchedLadder>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PrefetchKey, PrefetchedLadder>?): Boolean = size > 6
     }
+    private val inFlightPrefetches = mutableSetOf<PrefetchKey>()
     private val prefetchExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "hg-ladder-prefetch").apply { isDaemon = true }
     }
 
-    private fun takePrefetchedLadder(episodeId: String, includeVvc: Boolean): StreamLadder? = synchronized(prefetchedLadders) {
-        val entry = prefetchedLadders.remove(episodeId) ?: return null
-        if (System.currentTimeMillis() >= entry.expiresAtMs) return null
-        if (!includeVvc && entry.includeVvc) return null
-        entry.ladder
-    }
+    internal fun hasPrefetched(episodeId: String, maxQuality: Int, includeVvc: Boolean): Boolean =
+        synchronized(prefetchedLadders) {
+            val entry = prefetchedLadders[PrefetchKey(episodeId, maxQuality, includeVvc)]
+            entry != null && System.currentTimeMillis() < entry.expiresAtMs
+        }
+
+    private fun takePrefetchedLadder(episodeId: String, maxQuality: Int, includeVvc: Boolean): StreamLadder? =
+        synchronized(prefetchedLadders) {
+            val entry = prefetchedLadders.remove(PrefetchKey(episodeId, maxQuality, includeVvc)) ?: return null
+            if (System.currentTimeMillis() >= entry.expiresAtMs) return null
+            entry.ladder
+        }
 
     private fun schedulePrefetch(episodeId: String, preferredQuality: Int, includeVvc: Boolean,
                                  acceptable: (Rendition) -> Boolean) {
         if (closed) return
+        val key = PrefetchKey(episodeId, preferredQuality, includeVvc)
         synchronized(prefetchedLadders) {
-            val existing = prefetchedLadders[episodeId]
+            val existing = prefetchedLadders[key]
             if (existing != null && System.currentTimeMillis() < existing.expiresAtMs) return
+            if (key in inFlightPrefetches || inFlightPrefetches.size >= 4) return
+            inFlightPrefetches.add(key)
         }
-        runCatching {
+        val submitted = runCatching {
             prefetchExecutor.execute {
-                if (closed) return@execute
-                runCatching {
-                    val ladder = repository.streamLadderWithCompatibility(
-                        episodeId, acceptable = acceptable, preferredQuality = preferredQuality,
-                        speculative = true, includeVvc = includeVvc,
-                    )
-                    synchronized(prefetchedLadders) {
-                        if (!closed) {
-                            prefetchedLadders[episodeId] = PrefetchedLadder(ladder, includeVvc, System.currentTimeMillis() + 45_000L)
+                try {
+                    if (closed) return@execute
+                    runCatching {
+                        val ladder = repository.streamLadderWithCompatibility(
+                            episodeId, acceptable = acceptable, preferredQuality = preferredQuality,
+                            speculative = true, includeVvc = includeVvc,
+                        )
+                        synchronized(prefetchedLadders) {
+                            if (!closed) {
+                                // 单集时长常在 60~150 秒，5 分钟 TTL 保证自动连播下一集必中预取缓存；键含清晰度与 VVC 能力。
+                                prefetchedLadders[key] = PrefetchedLadder(ladder, System.currentTimeMillis() + 300_000L)
+                            }
                         }
                     }
+                } finally {
+                    synchronized(prefetchedLadders) { inFlightPrefetches.remove(key) }
                 }
             }
+        }
+        if (submitted.isFailure) {
+            synchronized(prefetchedLadders) { inFlightPrefetches.remove(key) }
         }
     }
 
@@ -187,7 +207,7 @@ internal class PlaybackApi(
         }
         val exact = body.optString("exactUrl")
         val includeVvc = probe.supports("vvc")
-        val cachedLadder = if (exact.isBlank()) takePrefetchedLadder(episodeId, includeVvc) else null
+        val cachedLadder = if (exact.isBlank()) takePrefetchedLadder(episodeId, maxQuality, includeVvc) else null
         var ladder = cachedLadder ?: repository.streamLadderWithCompatibility(
             episodeId, metadataAhead = nextIds, acceptable = ::compatible, preferredQuality = maxQuality,
             includeVvc = includeVvc,
@@ -196,7 +216,17 @@ internal class PlaybackApi(
         while (true) {
             val alternatives = (ladder.qualityUpgrades + ladder.renditions).filter(::compatible)
                 .distinctBy { stablePlaybackUrl(it.url) }
-            if (alternatives.isEmpty()) throw HttpFailure(503, "当前画质缺少可用解码器，请切换画质", "FFMPEG_UNAVAILABLE")
+            if (alternatives.isEmpty()) {
+                if (usedPrefetch && exact.isBlank()) {
+                    usedPrefetch = false
+                    ladder = repository.streamLadderWithCompatibility(
+                        episodeId, metadataAhead = nextIds, acceptable = ::compatible, preferredQuality = maxQuality,
+                        includeVvc = includeVvc,
+                    )
+                    continue
+                }
+                throw HttpFailure(503, "当前画质缺少可用解码器，请切换画质", "FFMPEG_UNAVAILABLE")
+            }
             val within = alternatives.filter { it.quality <= maxQuality }
             val candidates = if (exact.isNotBlank()) {
                 val key = stablePlaybackUrl(exact)
@@ -223,11 +253,19 @@ internal class PlaybackApi(
             var last: HttpFailure? = null
             for (selected in candidates) {
                 RequestScope.ensureActive()
+                var evicted: Session? = null
                 val session = synchronized(this) {
                     if (closed) throw HttpFailure(503, "播放服务已关闭")
-                    if (sessions.size >= 24) throw HttpFailure(409, "活动播放会话过多")
-                    Session(RemoteVideo(repository.http, selected.toStreamInfo()), repository.http).also { sessions[it.id] = it }
+                    if (sessions.size >= 24) {
+                        val oldest = sessions.values.minByOrNull { it.lastActivity }
+                        if (oldest != null) {
+                            sessions.remove(oldest.id)
+                            evicted = oldest
+                        }
+                    }
+                    Session(RemoteVideo(mediaHttp, selected.toStreamInfo()), mediaHttp).also { sessions[it.id] = it }
                 }
+                evicted?.let { runCatching { it.close() } }
                 try {
                     val tracks = session.source.prepare()
                     val codec = tracks.first().fourcc
@@ -241,7 +279,7 @@ internal class PlaybackApi(
                     val resource = if (session.transcode) "transcode.mp4" else "mp4"
                     val playUrl = "http://127.0.0.1:$port/api/stream/${session.id}/$resource?token=${session.token}"
                     RequestScope.ensureActive()
-                    nextIds.firstOrNull()?.let { schedulePrefetch(it, maxQuality, includeVvc, ::compatible) }
+                    nextIds.take(2).forEach { schedulePrefetch(it, maxQuality, includeVvc, ::compatible) }
                     return json(
                         "streamId" to session.id, "episodeId" to episodeId, "playUrl" to playUrl,
                         "transcode" to session.transcode, "transcoded" to session.transcode,
@@ -323,15 +361,30 @@ internal class PlaybackApi(
                 session.streaming(job)
                 exchange.sendResponseHeaders(200, 0)
                 exchange.responseBody.write(prefix)
-                val chunk = ByteArray(32 * 1024)
+                exchange.responseBody.flush()
+                var sentBytes = prefix.size.toLong()
+                var pendingFlush = 0
+                val chunk = ByteArray(128 * 1024)
                 while (true) {
                     val count = result.read(chunk)
                     if (count < 0) break
                     job.activity()
                     session.lastActivity = System.nanoTime()
-                    exchange.responseBody.write(chunk, 0, count)
-                    exchange.responseBody.flush()
+                    job.setClientWriting(true)
+                    try {
+                        exchange.responseBody.write(chunk, 0, count)
+                        sentBytes += count
+                        pendingFlush += count
+                        // 首段 512KB 内即时冲刷加快起播；后续按 64KB 有界阈值或 <4KB 小尾包即时冲刷避免滞留。
+                        if (sentBytes < 512 * 1024L || pendingFlush >= 64 * 1024 || count < 4096) {
+                            exchange.responseBody.flush()
+                            pendingFlush = 0
+                        }
+                    } finally {
+                        job.setClientWriting(false)
+                    }
                 }
+                exchange.responseBody.flush()
                 job.result(session.durationMs - (offset * 1000).toLong())?.let { throw it }
             } catch (error: Exception) {
                 val cause = when {
@@ -355,7 +408,10 @@ internal class PlaybackApi(
     override fun close() {
         reaper.shutdownNow()
         prefetchExecutor.shutdownNow()
-        synchronized(prefetchedLadders) { prefetchedLadders.clear() }
+        synchronized(prefetchedLadders) {
+            prefetchedLadders.clear()
+            inFlightPrefetches.clear()
+        }
         val remaining = synchronized(this) {
             closed = true
             sessions.values.toList().also { sessions.clear() }

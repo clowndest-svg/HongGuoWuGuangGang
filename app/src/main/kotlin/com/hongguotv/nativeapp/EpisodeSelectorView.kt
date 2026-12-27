@@ -28,6 +28,9 @@ internal class EpisodeSelectorView(
     val episodes = mutableListOf<View>()
     val jump: TextView
     private var focusedEpisode = if (current / 20 == group) current else group * 20
+    private val primaryInk = if (transparent) Color.WHITE else TvStyle.text
+    private val mutedInk = if (transparent) Color.parseColor("#CBD5E1") else TvStyle.muted
+    private val selectedInk = if (transparent) TvStyle.onDarkAccent else TvStyle.accent
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private fun button(value: String, selected: Boolean = false, action: () -> Unit) = TextView(context).apply {
         id = View.generateViewId()
@@ -38,13 +41,13 @@ internal class EpisodeSelectorView(
         isFocusableInTouchMode = !touchMode
         isClickable = true
         isSelected = selected
-        setTextColor(TvStyle.text)
+        setTextColor(primaryInk)
         setPadding(dp(14), dp(3), dp(14), dp(3))
         fun paint() {
             background = if (transparent) TvStyle.shape(context, Color.TRANSPARENT,
-                if (hasFocus()) TvStyle.text else Color.TRANSPARENT, radius = 12)
+                if (hasFocus()) primaryInk else Color.TRANSPARENT, radius = 12)
                 else TvStyle.card(context, hasFocus(), isSelected)
-            setTextColor(if (transparent && isSelected) TvStyle.accent else TvStyle.text)
+            setTextColor(if (transparent && isSelected) selectedInk else primaryInk)
         }
         setOnFocusChangeListener { _, _ -> paint() }
         setOnClickListener { action() }
@@ -72,11 +75,11 @@ internal class EpisodeSelectorView(
                 minWidth = dp(88)
                 setPadding(dp(14), 0, dp(14), 0)
                 fun paintGroup() {
-                    setTextColor(if (isSelected) TvStyle.accent else if (hasFocus()) TvStyle.text else TvStyle.muted)
+                    setTextColor(if (isSelected) selectedInk else if (hasFocus()) primaryInk else mutedInk)
                     setTypeface(null, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
                     background = TvStyle.shape(context,
                         if (!transparent && (isSelected || hasFocus())) TvStyle.raised else Color.TRANSPARENT,
-                        if (hasFocus()) TvStyle.text else Color.TRANSPARENT, radius = 20)
+                        if (hasFocus()) primaryInk else Color.TRANSPARENT, radius = 20)
                 }
                 setOnFocusChangeListener { _, _ -> paintGroup() }
                 paintGroup()
@@ -90,7 +93,7 @@ internal class EpisodeSelectorView(
         addView(TextView(context).apply {
             text = if (touchMode) "点按集数播放" else "高亮为当前集 · 上次为续播位置 · 方向键选择，确定播放"
             textSize = 12f
-            setTextColor(TvStyle.muted)
+            setTextColor(mutedInk)
             setPadding(0, 0, 0, dp(6))
         })
         (group * 20 until minOf((group + 1) * 20, count)).toList().chunked(columns).forEach { numbers ->

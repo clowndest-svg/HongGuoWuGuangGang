@@ -18,6 +18,7 @@ internal class PlayerDeviceSource(
     private val http: OkHttpClient,
     private val registrar: DeviceRegistrar = DeviceRegistrar(),
     private val store: () -> PlayerDeviceStore? = { ContentRepository.deviceStore },
+    private val nowNanos: () -> Long = System::nanoTime,
 ) {
     @Volatile private var cached: PlayerDevice? = null
 
@@ -32,7 +33,8 @@ internal class PlayerDeviceSource(
     fun obtain(): PlayerDevice = synchronized(identityLock) {
         RequestScope.ensureActive()
         existing()?.let { return@synchronized it }
-        if (System.nanoTime() < (retryAfter[key()] ?: 0L))
+        val now = nowNanos()
+        if (retryAfter[key()]?.let { (it - now) > 0L } == true)
             throw IOException("播放连接恢复失败，请稍后重试")
         val fresh = registrar.register(http)
         RequestScope.ensureActive()
@@ -47,8 +49,9 @@ internal class PlayerDeviceSource(
         RequestScope.ensureActive()
         existing()?.let { if (it != expected) return@synchronized it }
         val slot = key()
-        if (System.nanoTime() < (emptyRetryAfter[slot] ?: 0L)) return@synchronized null
-        emptyRetryAfter[slot] = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30)
+        val now = nowNanos()
+        if (emptyRetryAfter[slot]?.let { (it - now) > 0L } == true) return@synchronized null
+        emptyRetryAfter[slot] = now + java.util.concurrent.TimeUnit.SECONDS.toNanos(30)
         val fresh = registrar.register(http)
         RequestScope.ensureActive()
         store()?.save(fresh.toJson())
@@ -67,7 +70,7 @@ internal class PlayerDeviceSource(
         existing()?.let { if (it != expected) return@synchronized it }
         invalidate()
         try { obtain() } catch (error: IOException) {
-            retryAfter[key()] = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30)
+            retryAfter[key()] = nowNanos() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30)
             throw IOException("播放连接恢复失败，请稍后重试", error)
         }
     }
@@ -75,7 +78,7 @@ internal class PlayerDeviceSource(
     fun rejectReplacement(expected: PlayerDevice) = synchronized(identityLock) {
         if (existing() == expected) {
             invalidate()
-            retryAfter[key()] = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30)
+            retryAfter[key()] = nowNanos() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30)
         }
     }
 

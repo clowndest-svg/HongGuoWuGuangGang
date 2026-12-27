@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.core
 
+import java.io.IOException
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 /** Anonymous, read-only timed comments. No account session or write endpoint. */
@@ -64,9 +66,17 @@ class TimedComments(
             start: Long,
             duration: Long,
         ): JSONObject {
-            require(result.has("code") && result.getInt("code") == 0) { "弹幕接口未返回成功数据" }
-            val data = result.getJSONObject("data")
-            val next = data.getJSONObject("extra").getLong("next_query_danmaku_list_time")
+            require(result.has("code") && result.optInt("code", -1) == 0) { "弹幕接口未返回成功数据" }
+            val data = result.optJSONObject("data") ?: throw IOException("弹幕响应格式异常")
+            val extra = data.optJSONObject("extra") ?: throw IOException("弹幕时间段信息缺失")
+            if (!extra.has("next_query_danmaku_list_time") || extra.isNull("next_query_danmaku_list_time")) {
+                throw IOException("弹幕时间段信息缺失")
+            }
+            val next = try {
+                extra.getLong("next_query_danmaku_list_time")
+            } catch (e: JSONException) {
+                throw IOException("弹幕时间段格式异常", e)
+            }
             require(next > start && next <= 86400000) { "弹幕时间段无效" }
             val end = minOf(next, duration)
             // 服务端给出的下一窗口可能已经越过本集结尾；此时不能继续翻页，否则客户端会
@@ -74,7 +84,7 @@ class TimedComments(
             val atEnd = next >= duration
             val items = mutableListOf<JSONObject>()
             val seen = mutableSetOf<String>()
-            val rows = data.getJSONArray("data_list")
+            val rows = data.optJSONArray("data_list") ?: JSONArray()
             for (i in 0 until minOf(rows.length(), 300)) {
                 val comment = rows.optJSONObject(i)?.optJSONObject("comment") ?: continue
                 val common = comment.optJSONObject("common") ?: continue

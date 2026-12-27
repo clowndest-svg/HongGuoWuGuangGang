@@ -14,6 +14,7 @@ class LowEndPlaybackTest {
     private class FakeCall : Call {
         var started = false
         @Volatile var cancelled = false
+        val cancelledLatch = CountDownLatch(1)
 
         override fun request() = Request.Builder().url("https://example.invalid/video").build()
 
@@ -33,6 +34,7 @@ class LowEndPlaybackTest {
 
         override fun cancel() {
             cancelled = true
+            cancelledLatch.countDown()
         }
 
         override fun isExecuted() = started
@@ -73,6 +75,7 @@ class LowEndPlaybackTest {
         try {
             assertTrue(reading.await(2, TimeUnit.SECONDS))
             scope.cancel()
+            assertTrue(call.cancelledLatch.await(2, TimeUnit.SECONDS))
             assertTrue(call.cancelled)
         } finally {
             finish.countDown()

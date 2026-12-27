@@ -55,7 +55,9 @@ internal class PhoneControlCatalog(
             .replace("&amp;", "&")
         val absolute = if (cleaned.startsWith("//")) "https:$cleaned" else cleaned
         val url = absolute.toHttpUrlOrNull() ?: return ""
+        if (url.scheme != "http" && url.scheme != "https") return ""
         if (url.username.isNotEmpty() || url.password.isNotEmpty()) return ""
+        if (PublicCoverDns.isBlockedHostLiteral(url.host)) return ""
         // Match the TV HTTP client's URL encoding, while keeping the phone page HTTPS-only.
         val secure = if (secureOnly && url.scheme == "http") url.newBuilder().scheme("https")
             .port(if (url.port == 80) 443 else url.port).build() else url

@@ -18,7 +18,7 @@ class EpisodePanel(
     private val columns: Int = 10,
     private val touchMode: Boolean = false,
 ) {
-    private var group = current / 20
+    private var group = if (count > 0) current.coerceIn(0, count - 1) / 20 else 0
     private var host: LinearLayout? = null
     private lateinit var anchor: View
     private val content = LinearLayout(activity).apply {
@@ -28,7 +28,7 @@ class EpisodePanel(
     private val downPaths = mutableListOf<Pair<View, Int>>()
 
     fun show(host: LinearLayout, anchor: View) {
-        if (this.host != null) return
+        if (this.host != null || count <= 0) return
         this.host = host
         this.anchor = anchor
         val menu = host.getChildAt(0) as? LinearLayout
@@ -52,8 +52,12 @@ class EpisodePanel(
 
     private fun render(focusGroup: Boolean = false) {
         content.removeAllViews()
+        if (count <= 0) return
+        val safeCurrent = current.coerceIn(0, count - 1)
+        val maxGroup = (count - 1) / 20
+        group = group.coerceIn(0, maxGroup)
         val selector = EpisodeSelectorView(
-            activity, count, current, group, lastWatched, lastCompleted,
+            activity, count, safeCurrent, group, lastWatched, lastCompleted,
             onGroup = { next -> group = next; render(focusGroup = true) },
             onJump = { focusedEpisode, view -> locate(focusedEpisode, view) { target -> if (target in 0 until count) select(target) } },
             onSelect = select,
@@ -65,8 +69,13 @@ class EpisodePanel(
         content.addView(selector)
         selector.groupButtons.forEach { it.nextFocusUpId = anchor.id }
         selector.jump.nextFocusUpId = anchor.id
-        downPaths.forEach { (view, _) -> view.nextFocusDownId = selector.groupButtons[group].id }
-        if (focusGroup) selector.groupButtons[group].requestFocus()
-        else (selector.episodes.getOrNull(current - group * 20) ?: selector.jump).requestFocus()
+        val activeGroup = selector.groupButtons.getOrNull(group) ?: selector.groupButtons.firstOrNull()
+        if (activeGroup != null) {
+            downPaths.forEach { (view, _) -> view.nextFocusDownId = activeGroup.id }
+        }
+        if (focusGroup) activeGroup?.requestFocus()
+        else (selector.episodes.getOrNull(safeCurrent - group * 20)
+            ?: selector.episodes.firstOrNull()
+            ?: activeGroup)?.requestFocus()
     }
 }

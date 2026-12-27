@@ -8,13 +8,24 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONException
 import org.json.JSONObject
 
 /** Shared anonymous transport for read-only comment lists. Never accepts account credentials. */
 internal class CommentTransport(
     private val playbackSession: PlaybackDeviceSession? = null,
-    private val http: OkHttpClient = OkHttpClient.Builder().dns(ResilientDns.shared).callTimeout(20, TimeUnit.SECONDS).followRedirects(false).build(),
+    private val http: OkHttpClient = defaultClient,
 ) {
+    companion object {
+        internal val defaultClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .dns(ResilientDns.shared)
+                .callTimeout(20, TimeUnit.SECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+        }
+    }
     private val signature = CommentSignature()
 
     fun read(episode: String, payload: JSONObject, source: Int, channel: Int): JSONObject {
@@ -84,7 +95,11 @@ internal class CommentTransport(
                 response.body?.byteStream()?.let { readCommentBytes(it, 2 * 1024 * 1024) }
                     ?: throw IOException("评论响应为空")
             if (bytes.size > 2 * 1024 * 1024) throw IOException("评论响应过大")
-            JSONObject(String(bytes, Charsets.UTF_8))
+            try {
+                JSONObject(String(bytes, Charsets.UTF_8))
+            } catch (e: JSONException) {
+                throw IOException("评论响应格式异常", e)
+            }
         }
     }
 }

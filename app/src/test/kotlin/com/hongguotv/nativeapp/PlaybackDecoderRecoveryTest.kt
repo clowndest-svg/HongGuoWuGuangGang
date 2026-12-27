@@ -50,6 +50,55 @@ class PlaybackDecoderRecoveryTest {
         assertFalse(recovery.trySoftware("101", VideoDecoderMode.SOFTWARE_ONLY, failure(), hardware, true))
     }
 
+    @Test fun decoderInitFailureAllowsSingleSoftwareRetryWhenHighResSoftwareFallbackWasDisabled() {
+        val recovery = PlaybackDecoderRecovery()
+        val initFailure = failure(code = PlaybackException.ERROR_CODE_DECODER_INIT_FAILED)
+        // On init failure, onCodecInitialized never ran so lastVideoDecoder may be null.
+        assertTrue(
+            recovery.trySoftware(
+                "201",
+                VideoDecoderMode.AUTOMATIC,
+                initFailure,
+                decoder = null,
+                softwareAvailable = true,
+                highResSoftwareFallbackDisabled = true,
+            )
+        )
+        assertEquals(VideoDecoderMode.SOFTWARE_ONLY, recovery.mode("201", VideoDecoderMode.AUTOMATIC))
+        // Must not loop a second time on the same episode.
+        assertFalse(
+            recovery.trySoftware(
+                "201",
+                VideoDecoderMode.AUTOMATIC,
+                initFailure,
+                decoder = null,
+                softwareAvailable = true,
+                highResSoftwareFallbackDisabled = true,
+            )
+        )
+        // Software-only decoder failure or unavailable software must still be rejected.
+        assertFalse(
+            recovery.trySoftware(
+                "202",
+                VideoDecoderMode.AUTOMATIC,
+                initFailure,
+                decoder = software,
+                softwareAvailable = true,
+                highResSoftwareFallbackDisabled = true,
+            )
+        )
+        assertFalse(
+            recovery.trySoftware(
+                "203",
+                VideoDecoderMode.AUTOMATIC,
+                initFailure,
+                decoder = null,
+                softwareAvailable = false,
+                highResSoftwareFallbackDisabled = true,
+            )
+        )
+    }
+
     @Test fun lastDecoderSurvivesReleaseForFailureDiagnosis() {
         val diagnostics = PlaybackDiagnostics("test")
         diagnostics.videoDecoder = hardware

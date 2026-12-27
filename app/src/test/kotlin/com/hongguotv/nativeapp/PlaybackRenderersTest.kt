@@ -1,5 +1,6 @@
 package com.hongguotv.nativeapp
 
+import androidx.media3.common.C
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -80,27 +81,31 @@ class PlaybackRenderersTest {
     }
 
     @Test fun lateThresholdAppliesPerDecoderAndConstrainedProfile() {
-        assertEquals(200_000L, lateThresholdToDropDecoderInputUs(VideoDecoderMode.AUTOMATIC))
-        assertEquals(200_000L, lateThresholdToDropDecoderInputUs(VideoDecoderMode.COMPATIBLE_HARDWARE))
-        assertEquals(140_000L, lateThresholdToDropDecoderInputUs(VideoDecoderMode.AUTOMATIC, constrained = true))
+        assertEquals(C.TIME_UNSET, lateThresholdToDropDecoderInputUs(VideoDecoderMode.AUTOMATIC))
+        assertEquals(C.TIME_UNSET, lateThresholdToDropDecoderInputUs(VideoDecoderMode.COMPATIBLE_HARDWARE))
+        assertEquals(C.TIME_UNSET, lateThresholdToDropDecoderInputUs(VideoDecoderMode.AUTOMATIC, constrained = true))
         assertEquals(50_000L, lateThresholdToDropDecoderInputUs(VideoDecoderMode.SOFTWARE_ONLY))
         assertEquals(50_000L, lateThresholdToDropDecoderInputUs(VideoDecoderMode.SOFTWARE_ONLY, constrained = true))
     }
 
     @Test fun legacyTvAsyncCodecOperatingRateAndPcmBufferPolicies() {
-        assertEquals(false, shouldUseAsyncMediaCodecQueueing(21))
-        assertEquals(false, shouldUseAsyncMediaCodecQueueing(22))
-        assertEquals(true, shouldUseAsyncMediaCodecQueueing(28))
-        assertEquals(true, shouldUseAsyncMediaCodecQueueing(30))
-        assertEquals(false, shouldUseAsyncMediaCodecQueueing(31))
+        for (sdk in listOf(21, 22, 23, 28, 30, 31, 33)) {
+            assertEquals(false, shouldUseAsyncMediaCodecQueueing(sdk))
+        }
 
         assertEquals(true, shouldSuppressOperatingRate(28, constrained = false, codecName = "OMX.amlogic.hevc.decoder.awesome"))
+        assertEquals(true, shouldSuppressOperatingRate(30, constrained = false, codecName = "OMX.amlogic.hevc.decoder.awesome"))
+        assertEquals(true, shouldSuppressOperatingRate(33, constrained = false, codecName = "OMX.amlogic.hevc.decoder.awesome"))
         assertEquals(true, shouldSuppressOperatingRate(28, constrained = true, codecName = "OMX.google.h264.decoder"))
-        assertEquals(false, shouldSuppressOperatingRate(33, constrained = false, codecName = "OMX.amlogic.hevc.decoder.awesome"))
         assertEquals(false, shouldSuppressOperatingRate(28, constrained = false, codecName = "c2.mtk.hevc.decoder"))
 
-        assertEquals(650_000, audioMinPcmBufferDurationUs(28, constrained = false))
-        assertEquals(650_000, audioMinPcmBufferDurationUs(33, constrained = true))
+        assertEquals(true, shouldAvoidAmlogicAdaptiveReuse("OMX.amlogic.hevc.decoder.awesome", 1332, 720, 1998, 1080))
+        assertEquals(false, shouldAvoidAmlogicAdaptiveReuse("OMX.amlogic.hevc.decoder.awesome", 1920, 1080, 1920, 1080))
+        assertEquals(false, shouldAvoidAmlogicAdaptiveReuse("c2.mtk.hevc.decoder", 1332, 720, 1920, 1080))
+
+        assertEquals(650_000, audioMinPcmBufferDurationUs(22, constrained = false))
+        assertEquals(250_000, audioMinPcmBufferDurationUs(28, constrained = false))
+        assertEquals(250_000, audioMinPcmBufferDurationUs(28, constrained = true))
         assertEquals(250_000, audioMinPcmBufferDurationUs(33, constrained = false))
     }
 }

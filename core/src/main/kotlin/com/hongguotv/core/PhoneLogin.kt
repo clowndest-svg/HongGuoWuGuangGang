@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.core
 
+import okhttp3.Cookie
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -17,6 +18,9 @@ import org.json.JSONObject
  * 一个实例对应一次登录；调用方应在重新打开登录面板时复用 [RetryGate]，避免连续重试。
  */
 class PhoneLogin(private val http: OkHttpClient, private val retryGate: RetryGate = RetryGate()) {
+    private val noRetryHttp: OkHttpClient by lazy {
+        http.newBuilder().retryOnConnectionFailure(false).build()
+    }
     var deviceId = ""
     var installId = ""
     var mobile = ""
@@ -38,14 +42,17 @@ class PhoneLogin(private val http: OkHttpClient, private val retryGate: RetryGat
 
     /** 本地退避仅减少重复请求，并不表示平台限制会在倒计时结束时解除。 */
     class RetryGate(private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000 }) {
-        @Volatile private var until = 0L
+        @Volatile private var until: Long? = null
 
-        fun remainingSeconds(): Int =
-            ((until - nowMillis()).coerceAtLeast(0).let { (it + 999) / 1000 })
-                .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        fun remainingSeconds(): Int {
+            val deadline = until ?: return 0
+            val remaining = deadline - nowMillis()
+            if (remaining <= 0L) return 0
+            return ((remaining + 999L) / 1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        }
 
         internal fun reject(seconds: Int): Nothing {
-            until = nowMillis() + seconds.coerceAtLeast(60).toLong() * 1000
+            until = nowMillis() + seconds.coerceAtLeast(60).toLong() * 1000L
             check()
             error("rate limit deadline must be in the future")
         }
@@ -175,13 +182,16 @@ class PhoneLogin(private val http: OkHttpClient, private val retryGate: RetryGat
         // 只用于判断是否已经拿到 sessionid。
         if (payload != null)
             request.post(payload.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+        val transport = if (payload != null) noRetryHttp else http
         val reply =
-            http.newCall(request.build()).execute().use { response ->
-                response.headers("Set-Cookie").forEach { line ->
-                    val pair = line.substringBefore(';')
-                    val name = pair.substringBefore('=').trim()
-                    val value = pair.substringAfter('=', "").trim()
-                    if (name.isNotEmpty() && value.isNotEmpty()) cookies[name] = value
+            transport.newCall(request.build()).execute().use { response ->
+                val now = System.currentTimeMillis()
+                for (cookie in Cookie.parseAll(response.request.url, response.headers)) {
+                    if (cookie.expiresAt <= now || cookie.value.isEmpty()) {
+                        cookies.remove(cookie.name)
+                    } else {
+                        cookies[cookie.name] = cookie.value
+                    }
                 }
                 val text = cloudResponse(response)
                 runCatching { JSONObject(text) }

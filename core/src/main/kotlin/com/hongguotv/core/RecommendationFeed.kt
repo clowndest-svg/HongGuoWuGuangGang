@@ -50,6 +50,11 @@ internal constructor(
     // UI 展示记录与后台分页共用集合；单独锁集合，不能让 UI 等待 page() 的网络锁。
     internal fun seenIds(): Set<String> = synchronized(seen) { seen.toSet() }
 
+    /** 返回最近展示/拉取的最多 [limit] 个 ID（保留末尾最新条目），防止 GET filter_ids 触发 HTTP 414。 */
+    internal fun recentSeenIds(limit: Int): List<String> = synchronized(seen) {
+        if (seen.size <= limit) seen.toList() else seen.drop(seen.size - limit)
+    }
+
     internal fun remember(ids: Collection<String>) {
         synchronized(seen) {
             seen.addAll(ids)
@@ -163,6 +168,7 @@ class RecommendationFeed(
             if (page == cursor.lastPage) return@synchronized checkNotNull(cursor.lastResult)
             if (page != cursor.expectedPage) throw IOException("推荐已刷新，请重新获取")
             if (category == null && cursor.needsBootstrap) cursor.restartServer()
+            var lastHostError: IOException? = null
             repeat(3) { attempt ->
                 val signed = category == null && playbackSession != null && !cursor.unsignedFallback
                 val identity = if (signed) {
@@ -242,7 +248,7 @@ class RecommendationFeed(
                             params["client_template"] = "7"
                             params["change_type"] = "0"
                             params["client_req_type"] = "2"
-                            params["filter_ids"] = cursor.seenIds().joinToString(",")
+                            params["filter_ids"] = cursor.recentSeenIds(MAX_GET_FILTER_IDS).joinToString(",")
                         }
                         val url = "$host$path".toHttpUrl().newBuilder()
                         params.forEach { (key, value) -> url.addQueryParameter(key, value) }
@@ -326,8 +332,20 @@ class RecommendationFeed(
                     request.header("Cookie", account?.cookie?.takeIf { it.isNotBlank() } ?: identity.cookie)
                 }
                 val result =
-                    RequestScope.execute(accountHttp.newCall(request.build())) { response ->
-                        JSONObject(feedResponse(response))
+                    try {
+                        RequestScope.execute(accountHttp.newCall(request.build())) { response ->
+                            parseJsonObject(feedResponse(response), "推荐接口响应格式异常，请稍后重试")
+                        }
+                    } catch (problem: IOException) {
+                        RequestScope.ensureActive()
+                        if (attempt < 2) {
+                            lastHostError = problem
+                            return@repeat
+                        }
+                        if (lastHostError != null && lastHostError !== problem) {
+                            problem.addSuppressed(lastHostError)
+                        }
+                        throw problem
                     }
                 val parsed =
                     runCatching {
@@ -357,14 +375,18 @@ class RecommendationFeed(
                 val discoveredFlow = if (category == null && flow == null) cellFlow(result) else null
                 cursor.offset = when {
                     flow != null -> {
-                        val next = result.getJSONObject("data").optLong("next_offset", -1)
+                        val dataObj = result.optJSONObject("data") ?: throw IOException("推荐续页数据格式异常")
+                        val next = dataObj.optLong("next_offset", -1)
                         if (next <= cursor.offset || next > 1_000_000)
                             throw IOException("推荐续页游标未前进，请重新获取")
                         next.toInt()
                     }
                     discoveredFlow != null -> 0
                     category == null -> cursor.offset + maxOf(1, rawVideoCount(result))
-                    else -> result.getJSONObject("data").optInt("next_offset", cursor.offset + parsed.first.items.size)
+                    else -> {
+                        val dataObj = result.optJSONObject("data") ?: throw IOException("分类推荐数据格式异常")
+                        dataObj.optInt("next_offset", cursor.offset + parsed.first.items.size)
+                    }
                 }
                 cursor.session = nextSession
                 if (discoveredFlow != null) cursor.cellFlow = discoveredFlow
@@ -387,6 +409,9 @@ class RecommendationFeed(
          * MiB account reader must not gate this feed.
          */
         private const val FEED_RESPONSE_LIMIT = 16 * 1024 * 1024L
+
+        /** GET cell/change 接口最多携带最近 120 个 filter_ids（<3.5 KB URI），本地仍保留 540 条去重。 */
+        internal const val MAX_GET_FILTER_IDS = 120
 
         /** 推荐可用的同族域名；首选项沿用原来的 fqnovel 端点。 */
         private val FEED_HOSTS =

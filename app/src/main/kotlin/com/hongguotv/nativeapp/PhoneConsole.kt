@@ -11,6 +11,7 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.ResponseBody
 import okio.ForwardingSource
@@ -53,27 +54,61 @@ internal class PhoneConsole(
         var pollAt = 0L
         private var window = System.nanoTime()
         private var commands = 0
+        private var statusWindow = System.nanoTime()
+        private var statusRequests = 0
+        private var cachedStatusJson: String? = null
+        private var cachedStatusAt = 0L
+
         @Synchronized fun allowCommand(): Boolean {
             val now = System.nanoTime()
             if (now - window >= TimeUnit.SECONDS.toNanos(1)) { window = now; commands = 0 }
             return ++commands <= 12
         }
+
+        @Synchronized fun allowStatus(): Boolean {
+            val now = System.nanoTime()
+            if (now - statusWindow >= TimeUnit.SECONDS.toNanos(1)) { statusWindow = now; statusRequests = 0 }
+            return ++statusRequests <= 20
+        }
+
+        @Synchronized fun freshCachedStatus(): JSONObject? {
+            val text = cachedStatusJson ?: return null
+            val age = System.nanoTime() - cachedStatusAt
+            return if (age in 0L..TimeUnit.MILLISECONDS.toNanos(250)) JSONObject(text) else null
+        }
+
+        @Synchronized fun cacheStatus(json: JSONObject) {
+            cachedStatusJson = json.toString()
+            cachedStatusAt = System.nanoTime()
+        }
+
+        @Synchronized fun invalidateStatusCache() {
+            cachedStatusJson = null
+        }
+
         lateinit var server: PhoneControlServer
         fun close() {
             active.set(false)
+            invalidateStatusCache()
             searchScope.cancel()
             login?.cancel()
             login = null
             if (::server.isInitialized) server.close()
-            Thread({ http.dispatcher.cancelAll(); http.connectionPool.evictAll(); covers.close() }, "hongguotv-phone-cleanup").apply { isDaemon = true; start() }
+            Thread({
+                http.dispatcher.cancelAll()
+                http.connectionPool.evictAll()
+                http.dispatcher.executorService.shutdown()
+                covers.close()
+            }, "hongguotv-phone-cleanup").apply { isDaemon = true; start() }
         }
     }
 
-    fun resume() { foreground = true; if (enabled) start(null, false) }
+    fun resume() { foreground = true; session?.invalidateStatusCache(); if (enabled) start(null, false) }
     /** 短暂失焦保留已配对的连接，但已排队的遥控命令不能在恢复后补执行。 */
     fun pause() {
         foreground = false
         commandEpoch++
+        session?.invalidateStatusCache()
         if (starting) {
             generation++
             starting = false
@@ -119,43 +154,51 @@ internal class PhoneConsole(
         starting = true
         val ticket = ++generation
         Thread({
-            val active = AtomicBoolean(true)
-            val http = httpProvider().newBuilder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS)
-                .callTimeout(12, TimeUnit.SECONDS)
-                .addInterceptor { chain ->
-                    if (!active.get()) throw java.io.IOException("Session closed")
-                    val response = chain.proceed(chain.request())
-                    val body = response.body ?: return@addInterceptor response
-                    if (body.contentLength() > 1024 * 1024) { response.close(); throw java.io.IOException("Metadata too large") }
-                    val limited = object : ForwardingSource(body.source()) {
-                        var count = 0L
-                        override fun read(sink: okio.Buffer, byteCount: Long): Long {
-                            val read = super.read(sink, minOf(byteCount, 8192))
-                            if (read > 0) count += read
-                            if (count > 1024 * 1024) throw java.io.IOException("Metadata too large")
-                            return read
-                        }
-                    }.buffer()
-                    response.newBuilder().body(object : ResponseBody() {
-                        override fun contentType() = body.contentType()
-                        override fun contentLength() = body.contentLength()
-                        override fun source() = limited
-                    }).build()
-                }.connectionPool(ConnectionPool(1, 30, TimeUnit.SECONDS)).build()
-            val coverHttp = httpProvider().newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES)
-                .connectTimeout(3, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS)
-                .callTimeout(6, TimeUnit.SECONDS).connectionPool(ConnectionPool(1, 30, TimeUnit.SECONDS)).build()
-            val created = Session(http, ContentRepository(http), active, PhoneCoverLoader(coverHttp))
+            var created: Session? = null
             try {
-                created.server = PhoneControlServer(selected) { body -> request(created, body) }
+                val active = AtomicBoolean(true)
+                val http = httpProvider().newBuilder()
+                    .dispatcher(Dispatcher())
+                    .connectTimeout(5, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS)
+                    .callTimeout(12, TimeUnit.SECONDS)
+                    .addInterceptor { chain ->
+                        if (!active.get()) throw java.io.IOException("Session closed")
+                        val response = chain.proceed(chain.request())
+                        val body = response.body ?: return@addInterceptor response
+                        if (body.contentLength() > 1024 * 1024) { response.close(); throw java.io.IOException("Metadata too large") }
+                        val limited = object : ForwardingSource(body.source()) {
+                            var count = 0L
+                            override fun read(sink: okio.Buffer, byteCount: Long): Long {
+                                val read = super.read(sink, minOf(byteCount, 8192))
+                                if (read > 0) count += read
+                                if (count > 1024 * 1024) throw java.io.IOException("Metadata too large")
+                                return read
+                            }
+                        }.buffer()
+                        response.newBuilder().body(object : ResponseBody() {
+                            override fun contentType() = body.contentType()
+                            override fun contentLength() = body.contentLength()
+                            override fun source() = limited
+                        }).build()
+                    }.connectionPool(ConnectionPool(1, 30, TimeUnit.SECONDS)).build()
+                val coverHttp = httpProvider().newBuilder()
+                    .dispatcher(Dispatcher())
+                    .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .connectTimeout(3, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS)
+                    .callTimeout(6, TimeUnit.SECONDS).connectionPool(ConnectionPool(1, 30, TimeUnit.SECONDS)).build()
+                val nextSession = Session(http, ContentRepository(http), active, PhoneCoverLoader(coverHttp))
+                created = nextSession
+                nextSession.server = PhoneControlServer(selected) { body -> request(nextSession, body) }
                 main.post {
-                    if (ticket != generation || !foreground) { created.close(); return@post }
+                    if (ticket != generation || !foreground) { nextSession.close(); return@post }
                     starting = false
-                    session = created
-                    if (show) tools.phoneConsole(created.server.url, anchor, ::disconnect)
+                    session = nextSession
+                    if (show) tools.phoneConsole(nextSession.server.url, anchor, ::disconnect)
                 }
             } catch (_: Exception) {
-                created.close()
+                created?.close()
                 main.post {
                     if (ticket == generation) {
                         starting = false
@@ -179,13 +222,18 @@ internal class PhoneConsole(
     private fun request(current: Session, body: JSONObject): JSONObject {
         val epoch = commandEpoch
         val action = body.getString("action")
-        // 暂停时只读状态轮询保持配对，所有会改变电视状态的入口仍由主线程复核。
-        if (action == "status") return onMain(current, statusOnly = true) {
-            catalog.checkScope()
-            control(body)
+        // 暂停时只读状态轮询保持配对，同时限流并短缓存结果，避免高频轮询阻塞主线程。
+        if (action == "status") {
+            if (!current.allowStatus()) return JSONObject().put("error", "状态轮询过快，请稍候")
+            current.freshCachedStatus()?.let { return it }
+            return onMain(current, statusOnly = true) {
+                catalog.checkScope()
+                control(body)
+            }.also { current.cacheStatus(it) }
         }
         if (!foreground) return JSONObject().put("error", "电视已暂停，请返回电视应用后重试")
         if (!current.allowCommand()) return JSONObject().put("error", "操作过快，请稍候再试")
+        current.invalidateStatusCache()
         if (action == "cover") {
             require(!body.has("url"))
             if (!current.readingCover.compareAndSet(false, true)) return JSONObject().put("error", "封面读取中，请稍后重试")

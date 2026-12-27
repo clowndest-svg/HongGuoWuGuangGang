@@ -44,12 +44,15 @@ class RemoteVideo(private val http: OkHttpClient, info: StreamInfo) : Closeable 
         }
     }
 
-    fun preparedSource(): PreparedSource? = synchronized(calls) {
-        if (closed || !::prepared.isInitialized) null
-        else PreparedSource(info, total, prepared, prefix)
+    fun preparedSource(): PreparedSource? {
+        if (closed || !::prepared.isInitialized) return null
+        return synchronized(this) {
+            if (closed || !::prepared.isInitialized) null
+            else PreparedSource(info, total, prepared, prefix)
+        }
     }
 
-    var total: Long = 0
+    @Volatile var total: Long = 0
         private set
 
     @Volatile private lateinit var prepared: MediaCrypto.Prepared
@@ -329,9 +332,11 @@ class RemoteVideo(private val http: OkHttpClient, info: StreamInfo) : Closeable 
     fun read(start: Long, length: Int): ByteArray {
         require(length in 1..1024 * 1024 && start >= 0)
         if (closed) throw IOException("播放请求已取消")
-        if (start >= total) return byteArrayOf()
+        check(::prepared.isInitialized) { "视频资源尚未初始化" }
+        val size = total
+        if (start >= size) return byteArrayOf()
         val cached = prefix
-        val end = minOf(total, start + length)
+        val end = minOf(size, start + length)
         val available = (minOf(end, cached.size.toLong()) - start).coerceAtLeast(0).toInt()
         val first =
             if (available > 0) cached.copyOfRange(start.toInt(), start.toInt() + available)

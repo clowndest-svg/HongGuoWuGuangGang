@@ -13,9 +13,9 @@
 
 | 平台 | 最新版本 (`versionCode`) | 安装包体积 | SHA-256 校验值 | HTTPS 下载直链 |
 | :--- | :--- | :--- | :--- | :--- |
-| **全品牌电视 TV 版**<br>（小米/红米/华为/荣耀/海信/TCL/创维/索尼/安卓盒子） | `v0.16.50` (`71`)<br>`com.hongguotv.xiaomi` | `3,715,027 B`<br>（约 3.54 MB） | `14627f9aa80023f586f40273db7067f5092e219e12e22346ea2c8773f1d2028a` | [下载 HongGuoTV-TV.apk](https://scientificexploration.art/hongguotv/HongGuoTV-TV.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/HongGuoTV-TV.apk`） |
-| **安卓手机 / 平板端**<br>（Android 6.0+ 手机、折叠屏与平板） | `v1.0.12` (`13`)<br>`com.hongguotv.mobile` | `3,212,215 B`<br>（约 3.06 MB） | `7bd2e7e86fb42ff116cf3bf5d071366b3ca2c27199e14e854996a825cc0582f2` | [下载 HongGuo-Mobile.apk](https://scientificexploration.art/hongguotv/mobile/HongGuo-Mobile.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/mobile/HongGuo-Mobile.apk`） |
-| **Windows 电脑桌面端**<br>（Win10 / Win11 64 位，免配环境） | `v1.0.12` (`10012`)<br>`com.hongguotv.desktop` | `174,802,637 B`<br>（约 166.70 MB） | `f20b87750ed199a1999db04f3f42bdef7f0a03622e4d6a20df43a1b6cf4f9b8a` | [GitHub 极速下载（有外网推荐）](https://github.com/clowndest-svg/HongGuoWuGuangGang/releases/download/desktop-v1.0.12/hongguotv-desktop-1.0.12-win64.exe)<br>[国内 HTTPS 直连保底](https://scientificexploration.art/hongguotv/desktop/HongGuo-Desktop-Setup.exe)（IP 备用：`http://124.220.54.64/hongguotv/desktop/HongGuo-Desktop-Setup.exe`） |
+| **全品牌电视 TV 版**<br>（小米/红米/华为/荣耀/海信/TCL/创维/索尼/安卓盒子） | `v0.16.55` (`76`)<br>`com.hongguotv.xiaomi` | `3,740,864 B`<br>（约 3.57 MB） | `7031f71a5a69c585390081d89fb3d959e6079d943c8d076c5e1d82a867cb13b6` | [下载 HongGuoTV-TV.apk](https://scientificexploration.art/hongguotv/HongGuoTV-TV.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/HongGuoTV-TV.apk`） |
+| **安卓手机 / 平板端**<br>（Android 6.0+ 手机、折叠屏与平板） | `v1.0.14` (`15`)<br>`com.hongguotv.mobile` | `3,226,824 B`<br>（约 3.08 MB） | `c618bb91e8b8175e294435f041cd7559e0555275e5d1c917462a4ebb19872ca8` | [下载 HongGuo-Mobile.apk](https://scientificexploration.art/hongguotv/mobile/HongGuo-Mobile.apk)<br>（IP 备用：`http://124.220.54.64/hongguotv/mobile/HongGuo-Mobile.apk`） |
+| **Windows 电脑桌面端**<br>（Win10 / Win11 64 位，免配环境） | `v1.0.17` (`10017`)<br>`com.hongguotv.desktop` | `167,394,754 B`<br>（约 159.64 MB） | `5f12c21ff5190e948c5b7dfec7bbc3bd8c31d91a198c42396e2ee2094eb418a3` | [GitHub 极速下载（有外网推荐）](https://github.com/clowndest-svg/HongGuoWuGuangGang/releases/download/desktop-v1.0.17/hongguotv-desktop-1.0.17-win64.exe)<br>[国内 HTTPS 直连保底](https://scientificexploration.art/hongguotv/desktop/HongGuo-Desktop-Setup.exe)（IP 备用：`http://124.220.54.64/hongguotv/desktop/HongGuo-Desktop-Setup.exe`） |
 
 ### 安装指引
 - **电视 TV 版**：在电视/盒子系统设置中开启「允许安装未知来源的应用」，使用 U 盘拷贝 `HongGuoTV-TV.apk` 或通过小米电视助手/电视浏览器安装即可；覆盖旧版自动保留账号与追剧记录，后续联网进首页可直接在弹出提示中一键在线升级。
@@ -34,7 +34,7 @@
 
 ### 2. 全品牌电视 TV 版 [`:app`](app/)
 - **全品牌遥控与防熄屏**：兼容小米、华为、海信、TCL、创维、索尼等电视及盒子遥控键码，支持 0%–5% 过扫描边缘保护、5 套界面主题、长辈大字、播放/暂停亮屏保活（30 分钟防烧屏自动释放）及系统电源/主页键直通。
-- **画幅自由与 1080P/全倍速稳播**：支持按剧独立记忆画面铺设（完整 / 等比铺满 / 拉伸铺满 / 锁定 9:16 / 16:9 / 4:3）与 TextureView 防拉伸兼容渲染；Android 6–10 启用异步 MediaCodec 队列，绕过 Amlogic 等老芯片倍速 `KEY_OPERATING_RATE` 抖动，全路径开启 GOP B 帧智能跳过并放大 AudioTrack PCM 缓冲至 650ms + Sonic 稳态倍速 + 切倍速微重锚冲刷旧缓冲，彻底解决 1080P 与 1.25×~2.0× 倍速卡顿和音画不同轨问题。
+- **画幅自由与 1080P/Amlogic 深度稳播**：支持按剧独立记忆画面铺设（完整 / 等比铺满 / 拉伸铺满 / 锁定 9:16 / 16:9 / 4:3）与 TextureView 防拉伸兼容渲染；针对小米/晶晨 Amlogic 等低内存 32 位电视取消 Android 6–11 强制异步 OMX 队列与硬解抽 B 帧，全版本屏蔽 Amlogic `KEY_OPERATING_RATE` 与跨分辨率复用卡死，恢复标准 250ms 低延迟 AudioTrack 缓冲 + Sonic 稳态倍速，收回 Android 6+ 激进 `seekTo` 冲刷并收紧 1.5GB 内存 `LoadControl` 上限，对齐手机端 HEVC 硬解放宽并禁止隐式 1080P 软解，4K 弹幕升级 20Hz VSync 锁相、零空刷与表情预缩放缓存，播放信息新增实时帧率与丢帧诊断。
 - **评论剧评与大屏弹幕彩绘表情 & 预约锁定闭环**：修复红果官方评论流混排整剧点评导致的加载失败，本集评论与整剧剧评全面支持评分展示与无限翻页；升级弹幕 Canvas 图文混排渲染，将 `[笑哭]`、`[捂脸]`、`[赞]`、`[爱慕]`、`[爽]`、`[偷笑]` 等 80+ 常见中括号表情直接绘制为高清彩绘图标；启动登录自动同步预约状态，已预约按钮锁定防重复点击，取消预约经云端双分组回读确认。
 - **画质增强与伴机联动**：1080P 高码率协商、GLSL CAS 自适应锐化、人声清晰增益、手机局域网遥控及电脑伴机 VVC 转码接管、首页新版自动弹窗更新。
 

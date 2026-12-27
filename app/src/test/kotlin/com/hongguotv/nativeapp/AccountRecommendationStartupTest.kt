@@ -71,9 +71,11 @@ class AccountRecommendationStartupTest {
             assertNotNull(scrollParent(resumeCard))
             assertSame("Resume and popular shelves scroll together", scrollParent(resumeCard), scrollParent(hotCard))
 
-            assertTrue(texts(decor).contains("接着上次的故事"))
-            val independentResume = home.findViewWithTag<View>("home:spotlight:play")
+            assertTrue(texts(decor).contains("正在追 · 继续观看"))
+            val independentResume = home.findViewWithTag<View>("home:spotlight:card:0")
+            val independentPlay = home.findViewWithTag<View>("home:spotlight:play")
             assertNotNull(independentResume)
+            assertNotNull(independentPlay)
             assertSame("Independent resume section must scroll with the shelves", scrollParent(hotCard), scrollParent(independentResume))
             assertTrue(independentResume.hasFocus())
             assertTrue(texts(decor).contains("随心看"))

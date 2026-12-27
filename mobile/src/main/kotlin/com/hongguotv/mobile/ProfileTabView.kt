@@ -17,6 +17,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.hongguotv.core.VideoFrameMode
+import java.util.EnumMap
 import java.util.concurrent.Executors
 
 /**
@@ -28,6 +29,7 @@ internal class ProfileTabView(
     private val activity: Activity,
     private val runtime: MobileRuntime,
     private val updater: MobileAppUpdater,
+    private val onToggleTheme: (() -> Unit)? = null,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { r ->
@@ -43,6 +45,16 @@ internal class ProfileTabView(
         setPadding(p, p, p, p)
     }
 
+    internal enum class SettingKey {
+        PREFERRED_QUALITY,
+        DEFAULT_FRAME_MODE,
+        CAS_LEVEL,
+        AUDIO_LEVEL,
+        SEEK_PREVIEW,
+        DANMAKU,
+        SKIP_DEFAULTS,
+    }
+
     private var cancelRead: (() -> Unit)? = null
     private var cast: com.hongguotv.core.RequestScope? = null
     private var dialog: AlertDialog? = null
@@ -53,7 +65,22 @@ internal class ProfileTabView(
     private lateinit var userStatus: TextView
     private lateinit var login: TextView
     private lateinit var address: TextView
-    private val settings = mutableListOf<TextView>()
+    private val settingValues = EnumMap<SettingKey, TextView>(SettingKey::class.java)
+
+    internal fun settingValueText(key: SettingKey): String? = settingValues[key]?.text?.toString()
+
+    private fun formatSettingValue(key: SettingKey, prefs: MobilePrefsStore): String = when (key) {
+        SettingKey.PREFERRED_QUALITY ->
+            "${prefs.preferredQuality}P" + if (prefs.preferredQuality == 1080) "（高码率）" else ""
+        SettingKey.DEFAULT_FRAME_MODE ->
+            "${prefs.defaultFrameMode.label}（${prefs.defaultFrameMode.shortLabel}）"
+        SettingKey.CAS_LEVEL -> prefs.casLevel.label
+        SettingKey.AUDIO_LEVEL -> prefs.audioLevel.label
+        SettingKey.SEEK_PREVIEW -> if (prefs.seekPreviewEnabled) "开启" else "关闭"
+        SettingKey.DANMAKU -> if (prefs.danmakuEnabled) "开启" else "关闭"
+        SettingKey.SKIP_DEFAULTS ->
+            "${prefs.defaultSkipIntroSeconds}s / ${prefs.defaultSkipOutroSeconds}s"
+    }
 
     fun view(): ScrollView {
         if (scroll.childCount == 0) scroll.addView(host)
@@ -76,16 +103,8 @@ internal class ProfileTabView(
         login.text = if (account.signedIn) "退出" else "立即登录"
         address.text = TvCastClient.parseEndpoint(prefs.tvConsoleUrl)?.let { "${it.origin}/••••••" }
             ?: "未配置地址（请打开电视版「手机控制台」查看 URL）"
-        settings.forEachIndexed { i, text ->
-            val label = when (i) {
-                0 -> "${prefs.preferredQuality}P" + if (prefs.preferredQuality == 1080) "（高码率）" else ""
-                1 -> prefs.casLevel.label
-                2 -> prefs.audioLevel.label
-                3 -> if (prefs.seekPreviewEnabled) "开启" else "关闭"
-                4 -> if (prefs.danmakuEnabled) "开启" else "关闭"
-                else -> "${prefs.defaultSkipIntroSeconds}s / ${prefs.defaultSkipOutroSeconds}s"
-            }
-            text.text = "$label ›"
+        SettingKey.entries.forEach { key ->
+            settingValues[key]?.text = "${formatSettingValue(key, prefs)} ›"
         }
         cancelRead?.invoke()
         cancelRead = prefs.readLibrary { data ->
@@ -110,12 +129,38 @@ internal class ProfileTabView(
         val dp = { v: Int -> MobileStyle.dp(activity, v) }
         val accBox = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = MobileStyle.gradientBg(0xFF2B171D.toInt(), MobileStyle.bgCard, 16, activity)
+            background = MobileStyle.roundedBg(MobileStyle.bgCard, 14, activity, MobileStyle.border, 1)
+            if (!MobileStyle.isDark) elevation = dp(2).toFloat()
             setPadding(dp(16), dp(16), dp(16), dp(14))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { bottomMargin = dp(12) }
+        }
+        if (onToggleTheme != null) {
+            val topTools = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(10) }
+            }
+            topTools.addView(ImageView(activity).apply {
+                setImageDrawable(MobileIcons.drawable(activity, MobileIcons.Kind.BILI_TV, 20, MobileStyle.accent))
+                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(6) }
+            })
+            topTools.addView(TextView(activity).apply {
+                text = "红果短剧"
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(MobileStyle.textPrimary)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            topTools.addView(MobileStyle.chip(activity, if (MobileStyle.isDark) "☀ 切亮白" else "🌙 切暗夜", false) {
+                onToggleTheme.invoke()
+            })
+            accBox.addView(topTools)
         }
         val topProfileRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -198,13 +243,14 @@ internal class ProfileTabView(
         playBox.addView(sectionTitle("画质与视听增强"))
         addSettingRow(
             playBox,
+            SettingKey.PREFERRED_QUALITY,
             "默认最高清晰度",
-            "${runtime.prefs.preferredQuality}P" + if (runtime.prefs.preferredQuality == 1080) "（高码率）" else "",
+            formatSettingValue(SettingKey.PREFERRED_QUALITY, runtime.prefs),
         ) {
             val opts = MobilePrefsStore.qualityOptions
             val labels = opts.map { if (it == 1080) "1080P（高码率优先）" else "${it}P" }.toTypedArray()
             dialog = MobileStyle.showDialog(
-                AlertDialog.Builder(activity)
+                MobileStyle.dialogBuilder(activity)
                     .setTitle("选择默认最高清晰度")
                     .setItems(labels) { _, idx ->
                         runtime.prefs.preferredQuality = opts[idx]
@@ -215,13 +261,14 @@ internal class ProfileTabView(
         }
         addSettingRow(
             playBox,
+            SettingKey.DEFAULT_FRAME_MODE,
             "默认视频铺设类型",
-            "${runtime.prefs.defaultFrameMode.label}（${runtime.prefs.defaultFrameMode.shortLabel}）",
+            formatSettingValue(SettingKey.DEFAULT_FRAME_MODE, runtime.prefs),
         ) {
             val modes = VideoFrameMode.entries
             val labels = modes.map { "${it.label} — ${it.description}" }.toTypedArray()
             dialog = MobileStyle.showDialog(
-                AlertDialog.Builder(activity)
+                MobileStyle.dialogBuilder(activity)
                     .setTitle("选择默认视频铺设类型")
                     .setItems(labels) { _, idx ->
                         runtime.prefs.defaultFrameMode = modes[idx]
@@ -230,10 +277,15 @@ internal class ProfileTabView(
                     .setNegativeButton("取消", null),
             )
         }
-        addSettingRow(playBox, "CAS 画面自适应锐化", runtime.prefs.casLevel.label) {
+        addSettingRow(
+            playBox,
+            SettingKey.CAS_LEVEL,
+            "CAS 画面自适应锐化",
+            formatSettingValue(SettingKey.CAS_LEVEL, runtime.prefs),
+        ) {
             val entries = MobileCasLevel.entries
             dialog = MobileStyle.showDialog(
-                AlertDialog.Builder(activity)
+                MobileStyle.dialogBuilder(activity)
                     .setTitle("CAS 画面自适应锐化")
                     .setItems(entries.map { it.label }.toTypedArray()) { _, idx ->
                         runtime.prefs.casLevel = entries[idx]
@@ -242,10 +294,15 @@ internal class ProfileTabView(
                     .setNegativeButton("取消", null),
             )
         }
-        addSettingRow(playBox, "人声清晰增益（Loudness）", runtime.prefs.audioLevel.label) {
+        addSettingRow(
+            playBox,
+            SettingKey.AUDIO_LEVEL,
+            "人声清晰增益（Loudness）",
+            formatSettingValue(SettingKey.AUDIO_LEVEL, runtime.prefs),
+        ) {
             val entries = MobileAudioLevel.entries
             dialog = MobileStyle.showDialog(
-                AlertDialog.Builder(activity)
+                MobileStyle.dialogBuilder(activity)
                     .setTitle("人声清晰增益")
                     .setItems(entries.map { it.label }.toTypedArray()) { _, idx ->
                         runtime.prefs.audioLevel = entries[idx]
@@ -254,23 +311,39 @@ internal class ProfileTabView(
                     .setNegativeButton("取消", null),
             )
         }
-        addSettingRow(playBox, "进度条雪碧图预览", if (runtime.prefs.seekPreviewEnabled) "开启" else "关闭") {
+        addSettingRow(
+            playBox,
+            SettingKey.SEEK_PREVIEW,
+            "进度条雪碧图预览",
+            formatSettingValue(SettingKey.SEEK_PREVIEW, runtime.prefs),
+        ) {
             runtime.prefs.seekPreviewEnabled = !runtime.prefs.seekPreviewEnabled
             render()
         }
-        addSettingRow(playBox, "实时定时弹幕", if (runtime.prefs.danmakuEnabled) "开启" else "关闭") {
+        addSettingRow(
+            playBox,
+            SettingKey.DANMAKU,
+            "实时定时弹幕",
+            formatSettingValue(SettingKey.DANMAKU, runtime.prefs),
+        ) {
             runtime.prefs.danmakuEnabled = !runtime.prefs.danmakuEnabled
             render()
         }
-        addSettingRow(playBox, "全局跳过片头 / 片尾", "${runtime.prefs.defaultSkipIntroSeconds}s / ${runtime.prefs.defaultSkipOutroSeconds}s", isLast = true) {
+        addSettingRow(
+            playBox,
+            SettingKey.SKIP_DEFAULTS,
+            "全局跳过片头 / 片尾",
+            formatSettingValue(SettingKey.SKIP_DEFAULTS, runtime.prefs),
+            isLast = true,
+        ) {
             val opts = MobilePrefsStore.skipOptions
             val labels = opts.map { if (it == 0) "不跳过" else "跳过 ${it} 秒" }.toTypedArray()
             dialog = MobileStyle.showDialog(
-                AlertDialog.Builder(activity)
+                MobileStyle.dialogBuilder(activity)
                     .setTitle("设置默认跳过片头")
                     .setItems(labels) { _, introIdx ->
                         dialog = MobileStyle.showDialog(
-                            AlertDialog.Builder(activity)
+                            MobileStyle.dialogBuilder(activity)
                                 .setTitle("设置默认跳过片尾")
                                 .setItems(labels) { _, outroIdx ->
                                     runtime.prefs.saveSkipDefaults(opts[introIdx], opts[outroIdx])
@@ -312,7 +385,7 @@ internal class ProfileTabView(
                 addView(input)
             }
             dialog = MobileStyle.showDialog(
-                AlertDialog.Builder(activity)
+                MobileStyle.dialogBuilder(activity)
                     .setTitle("配置局域网电视控制台地址")
                     .setView(wrap)
                     .setPositiveButton("保存") { _, _ ->
@@ -411,6 +484,7 @@ internal class ProfileTabView(
 
     private fun addSettingRow(
         parent: LinearLayout,
+        key: SettingKey,
         title: String,
         value: String,
         isLast: Boolean = false,
@@ -430,7 +504,7 @@ internal class ProfileTabView(
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         row.addView(TextView(activity).apply {
-            settings.add(this)
+            settingValues[key] = this
             text = "$value ›"
             textSize = 13f
             setTextColor(MobileStyle.accent)

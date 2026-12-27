@@ -1,24 +1,56 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.desktop
 
+import com.hongguotv.core.normalizeReservationKey
 import org.json.JSONObject
+import java.nio.charset.CharacterCodingException
+import java.nio.file.AccessDeniedException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 
-/** 写临时文件后原子替换，避免程序退出时截断本地观看记录或账号凭据。 */
-internal fun replaceFile(file: Path, contents: String) {
+private fun atomicMoveFile(source: Path, target: Path) {
+    try {
+        Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+    } catch (_: AtomicMoveNotSupportedException) {
+        Files.move(source, target, StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+
+/** 写临时文件后原子替换，避免程序退出时截断本地观看记录或账号凭据；对 Windows 杀软短时文件锁做指数退避重试。 */
+internal fun replaceFile(
+    file: Path,
+    contents: String,
+    maxMoveAttempts: Int = 5,
+    backoffMs: (Int) -> Long = { attempt -> 25L * (1L shl attempt.coerceAtMost(10)) },
+    sleeper: (Long) -> Unit = Thread::sleep,
+    mover: (Path, Path) -> Unit = ::atomicMoveFile,
+) {
     val temp = Files.createTempFile(file.parent, file.fileName.toString(), ".tmp")
     try {
-        Files.writeString(temp, contents)
-        try {
-            Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING)
+        Files.writeString(temp, contents, Charsets.UTF_8)
+        var attempt = 0
+        while (true) {
+            try {
+                mover(temp, file)
+                return
+            } catch (e: AccessDeniedException) {
+                if (attempt + 1 >= maxMoveAttempts) throw e
+                val wait = backoffMs(attempt).coerceAtLeast(0L)
+                if (wait > 0L) {
+                    try {
+                        sleeper(wait)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw e
+                    }
+                }
+                attempt++
+            }
         }
     } finally {
-        Files.deleteIfExists(temp)
+        runCatching { Files.deleteIfExists(temp) }
     }
 }
 
@@ -32,7 +64,7 @@ internal fun validateId(value: String) {
 internal fun JSONObject.reservationId(field: String): String = getString(field).also(::validateReservationId)
 
 internal fun validateReservationId(value: String) {
-    val clean = value.removePrefix("reservation:")
+    val clean = normalizeReservationKey(value)
     require(clean.matches(Regex("[0-9]{1,19}"))) { "预约标识无效" }
 }
 
@@ -81,20 +113,41 @@ internal object UserSecrets {
     }
 }
 
-/** 损坏的原件单独保留，磁盘 IO 错误则中止写入，避免误覆盖。 */
+private fun quarantineCorruptFile(file: Path) {
+    val backup = file.resolveSibling("${file.fileName}.corrupt-${newToken()}")
+    try {
+        Files.move(file, backup, StandardCopyOption.REPLACE_EXISTING)
+    } catch (_: AccessDeniedException) {
+        Files.copy(file, backup, StandardCopyOption.REPLACE_EXISTING)
+        runCatching { Files.deleteIfExists(file) }
+    }
+}
+
+/** 损坏的原件（含非法 UTF-8 字节与损坏 JSON）单独保留，其余磁盘 IO 错误则中止写入，避免误覆盖。 */
 internal fun recoverJson(file: Path): JSONObject {
     if (!Files.exists(file)) return JSONObject()
     return try {
-        val parser = org.json.JSONTokener(Files.readString(file))
+        val parser = org.json.JSONTokener(Files.readString(file, Charsets.UTF_8))
         JSONObject(parser).also { if (parser.nextClean() != '\u0000') throw org.json.JSONException("尾部数据异常") }
     } catch (_: org.json.JSONException) {
-        Files.move(file, file.resolveSibling("${file.fileName}.corrupt-${newToken()}"))
+        quarantineCorruptFile(file)
+        JSONObject()
+    } catch (_: CharacterCodingException) {
+        quarantineCorruptFile(file)
         JSONObject()
     }
 }
 
 /** 历史独立保存，短时间内同一剧集的进度只落盘最后一次。 */
-internal class LocalState(directory: Path) : java.io.Closeable {
+internal class LocalState(
+    directory: Path,
+    private val maxBookmarks: Int = MAX_BOOKMARKS,
+    private val maxOverrides: Int = MAX_OVERRIDES,
+) : java.io.Closeable {
+    companion object {
+        const val MAX_BOOKMARKS = 500
+        const val MAX_OVERRIDES = 500
+    }
     private val file = directory.resolve("state.json")
     private val historyFile = directory.resolve("history.json")
     private val castFile = directory.resolve("tv.dpapi")
@@ -152,8 +205,39 @@ internal class LocalState(directory: Path) : java.io.Closeable {
         }
         edit { next ->
             val entries = next.optJSONObject(section) ?: JSONObject().also { next.put(section, it) }
-            if (value == null) entries.remove(id) else entries.put(id, value)
+            if (value == null) {
+                entries.remove(id)
+            } else {
+                entries.put(id, value)
+                when (section) {
+                    "bookmarks" -> trimSection(entries, maxBookmarks, keepKey = id) { obj ->
+                        obj.optLong("createdAt", Long.MIN_VALUE)
+                    }
+                    "overrides" -> trimSection(entries, maxOverrides, keepKey = id) { obj ->
+                        obj.optLong("updatedAt", Long.MIN_VALUE)
+                    }
+                }
+            }
         }
+    }
+
+    private fun trimSection(
+        entries: JSONObject,
+        cap: Int,
+        keepKey: String,
+        timestamp: (JSONObject) -> Long,
+    ) {
+        if (cap <= 0 || entries.length() <= cap) return
+        val victims = entries.keySet()
+            .asSequence()
+            .filter { it != keepKey }
+            .sortedWith(
+                compareBy<String> { key -> entries.optJSONObject(key)?.let(timestamp) ?: Long.MIN_VALUE }
+                    .thenBy { it },
+            )
+            .take(entries.length() - cap)
+            .toList()
+        victims.forEach { entries.remove(it) }
     }
 
     @Synchronized

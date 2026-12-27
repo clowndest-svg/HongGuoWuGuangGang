@@ -29,8 +29,9 @@ internal class SoftwareVideoFallback(
     override fun onPlaybackParametersChanged(eventTime: EventTime, parameters: androidx.media3.common.PlaybackParameters) =
         drops.reset()
 
-    override fun onPositionDiscontinuity(eventTime: EventTime, oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) =
-        drops.reset()
+    override fun onPositionDiscontinuity(eventTime: EventTime, oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+        if (reason != Player.DISCONTINUITY_REASON_INTERNAL) drops.reset()
+    }
 
     override fun onDroppedVideoFrames(eventTime: EventTime, droppedFrames: Int, elapsedMs: Long) {
         // 同一播放器跨集复用时，两集各一次丢帧不能合并成一次降档。
@@ -40,7 +41,9 @@ internal class SoftwareVideoFallback(
             dropPeriod = period
             drops.reset()
         }
-        if (diagnostics.videoDecoder?.softwareOnly == true && player.isPlaying && player.videoFormat?.sampleMimeType == MimeTypes.VIDEO_H265 &&
+        val mime = player.videoFormat?.sampleMimeType
+        if (diagnostics.videoDecoder?.softwareOnly == true && player.isPlaying &&
+            (mime == MimeTypes.VIDEO_H265 || mime == MimeTypes.VIDEO_H264) &&
             drops.offer(droppedFrames, elapsedMs, eventTime.realtimeMs)
         ) onOverload(player)
     }

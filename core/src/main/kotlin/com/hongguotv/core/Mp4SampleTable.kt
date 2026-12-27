@@ -43,6 +43,8 @@ object Mp4SampleTable {
         return null
     }
 
+    private const val MAX_ENTRIES = 500_000L
+
     private class Box(val type: String, val bodyStart: Int, val end: Int)
 
     private fun parseTrak(data: ByteArray, trak: Box): Table? {
@@ -53,11 +55,20 @@ object Mp4SampleTable {
         if (str(data, hdlr.bodyStart + 8) != "vide") return null
         // mdhd：version/flags(4) + creation/modification(4 或 8 ×2) + timescale(4)。
         val mdhd = firstChild(data, mdia, "mdhd") ?: return null
-        if (mdhd.bodyStart + 16 > mdhd.end) return null
+        if (mdhd.bodyStart + 1 > mdhd.end) return null
         val mdhdVersion = data[mdhd.bodyStart].toInt() and 255
-        val timescale =
-            if (mdhdVersion == 1) data.u32(mdhd.bodyStart + 20) else data.u32(mdhd.bodyStart + 12)
-        if (timescale <= 0) return null
+        val timescale = when (mdhdVersion) {
+            0 -> {
+                if (mdhd.bodyStart + 16 > mdhd.end) return null
+                data.u32(mdhd.bodyStart + 12)
+            }
+            1 -> {
+                if (mdhd.bodyStart + 24 > mdhd.end) return null
+                data.u32(mdhd.bodyStart + 20)
+            }
+            else -> return null
+        }
+        if (timescale <= 0L) return null
         val minf = firstChild(data, mdia, "minf") ?: return null
         val stbl = firstChild(data, minf, "stbl") ?: return null
         val stsd = firstChild(data, stbl, "stsd") ?: return null
@@ -69,47 +80,60 @@ object Mp4SampleTable {
         val stts = firstChild(data, stbl, "stts")
         val ctts = firstChild(data, stbl, "ctts")
         val stss = firstChild(data, stbl, "stss")
-        if (stsd.bodyStart + 16 > stsd.end) return null
+        // stsd body: version/flags(4) + entry_count(4) + VisualSampleEntry(size(4)+fourcc(4)+entryBody(>=28))
+        // width/height 位于 VisualSampleEntry body +24/+26（即 stsd.bodyStart + 40..+44），需整体边界校验。
+        if (stsd.bodyStart + 44 > stsd.end) return null
         val fourcc = str(data, stsd.bodyStart + 12)
-        // VisualSampleEntry：entry 头 8 字节（reserved 6 + data_reference_index 2）后
-        // pre_defined(2)+reserved(2)+pre_defined(12)，width/height 在 entry+24/26；字节家
-        // muxer 的真实流可能写 0（真实尺寸在元数据/SPS），这里仅作展示参考。
-        val width = data.u16(stsd.bodyStart + 8 + 24)
-        val height = data.u16(stsd.bodyStart + 8 + 26)
+        // VisualSampleEntry：entry 头 8 字节（size+fourcc）后 reserved(6)+data_reference_index(2)+
+        // pre_defined(2)+reserved(2)+pre_defined(12)，width/height 在 entryBody+24/26（与 VideoTracks 一致）。
+        val width = data.u16(stsd.bodyStart + 16 + 24)
+        val height = data.u16(stsd.bodyStart + 16 + 26)
 
         // stsz：version/flags(4) + sample_size(4) + sample_count(4) [+ sizes]
+        if (stsz.bodyStart + 12 > stsz.end) return null
         val defaultSize = data.u32(stsz.bodyStart + 4)
-        val count = data.u32(stsz.bodyStart + 8).toInt()
-        if (count <= 0 || count > 500_000) return null
+        if (defaultSize > Int.MAX_VALUE.toLong()) return null
+        val countLong = data.u32(stsz.bodyStart + 8)
+        if (countLong !in 1L..MAX_ENTRIES) return null
+        if (defaultSize == 0L && countLong * 4L > (stsz.end - stsz.bodyStart - 12).toLong()) return null
+        val count = countLong.toInt()
         val sizes =
             IntArray(count) {
                 if (defaultSize != 0L) defaultSize.toInt()
                 else {
-                    val at = stsz.bodyStart + 12 + it * 4
-                    if (at + 4 > stsz.end) return null
-                    data.u32(at).toInt()
+                    val rawSize = data.u32(stsz.bodyStart + 12 + it * 4)
+                    if (rawSize <= 0L || rawSize > Int.MAX_VALUE.toLong()) return null
+                    rawSize.toInt()
                 }
             }
 
         // stsc：version/flags(4) + entry_count(4) + entries(first_chunk, samples_per_chunk, id)
-        val stscCount = data.u32(stsc.bodyStart + 4).toInt()
-        if (stscCount <= 0) return null
+        if (stsc.bodyStart + 8 > stsc.end) return null
+        val stscCountLong = data.u32(stsc.bodyStart + 4)
+        if (stscCountLong !in 1L..MAX_ENTRIES) return null
+        if (stscCountLong * 12L > (stsc.end - stsc.bodyStart - 8).toLong()) return null
+        val stscCount = stscCountLong.toInt()
         val runs =
             Array(stscCount) { run ->
                 val at = stsc.bodyStart + 8 + run * 12
-                if (at + 12 > stsc.end) return null
-                data.u32(at).toInt() to data.u32(at + 4).toInt()
+                val firstChunk = data.u32(at)
+                val perChunk = data.u32(at + 4)
+                if (firstChunk !in 1L..Int.MAX_VALUE.toLong() || perChunk > countLong) return null
+                firstChunk.toInt() to perChunk.toInt()
             }
 
         // stco/co64：version/flags(4) + entry_count(4) + offsets
-        val chunkCount = data.u32(chunks.bodyStart + 4).toInt()
-        if (chunkCount <= 0 || chunkCount > 500_000) return null
+        if (chunks.bodyStart + 8 > chunks.end) return null
+        val chunkCountLong = data.u32(chunks.bodyStart + 4)
         val width64 = chunks.type == "co64"
+        val offsetWidth = if (width64) 8L else 4L
+        if (chunkCountLong !in 1L..MAX_ENTRIES) return null
+        if (chunkCountLong * offsetWidth > (chunks.end - chunks.bodyStart - 8).toLong()) return null
+        val chunkCount = chunkCountLong.toInt()
         val chunkOffsets =
             LongArray(chunkCount) { chunk ->
-                val at = chunks.bodyStart + 8 + chunk * (if (width64) 8 else 4)
-                if (at + (if (width64) 8 else 4) > chunks.end) return null
-                if (width64) data.i64(at) else data.u32(at).toLong()
+                val at = chunks.bodyStart + 8 + chunk * offsetWidth.toInt()
+                if (width64) data.i64(at) else data.u32(at)
             }
 
         // stts：version/flags(4) + entry_count(4) + entries(count, delta)
@@ -117,12 +141,15 @@ object Mp4SampleTable {
             if (stts == null) {
                 null
             } else {
-                val sttsCount = data.u32(stts.bodyStart + 4).toInt()
-                if (sttsCount <= 0) return null
-                List(sttsCount) { run ->
+                if (stts.bodyStart + 8 > stts.end) return null
+                val sttsCountLong = data.u32(stts.bodyStart + 4)
+                if (sttsCountLong !in 1L..MAX_ENTRIES) return null
+                if (sttsCountLong * 8L > (stts.end - stts.bodyStart - 8).toLong()) return null
+                List(sttsCountLong.toInt()) { run ->
                     val at = stts.bodyStart + 8 + run * 8
-                    if (at + 8 > stts.end) return null
-                    data.u32(at).toInt() to data.u32(at + 4).toLong()
+                    val runCount = data.u32(at)
+                    if (runCount > Int.MAX_VALUE.toLong()) return null
+                    runCount.toInt() to data.u32(at + 4)
                 }
             }
 
@@ -131,12 +158,15 @@ object Mp4SampleTable {
             if (ctts == null) {
                 null
             } else {
-                val cttsCount = data.u32(ctts.bodyStart + 4).toInt()
-                if (cttsCount <= 0) return null
-                List(cttsCount) { run ->
+                if (ctts.bodyStart + 8 > ctts.end) return null
+                val cttsCountLong = data.u32(ctts.bodyStart + 4)
+                if (cttsCountLong !in 1L..MAX_ENTRIES) return null
+                if (cttsCountLong * 8L > (ctts.end - ctts.bodyStart - 8).toLong()) return null
+                List(cttsCountLong.toInt()) { run ->
                     val at = ctts.bodyStart + 8 + run * 8
-                    if (at + 8 > ctts.end) return null
-                    data.u32(at).toInt() to data.i32(at + 4).toLong()
+                    val runCount = data.u32(at)
+                    if (runCount > Int.MAX_VALUE.toLong()) return null
+                    runCount.toInt() to data.i32(at + 4)
                 }
             }
 
@@ -145,12 +175,15 @@ object Mp4SampleTable {
             if (stss == null) {
                 emptyList()
             } else {
-                val stssCount = data.u32(stss.bodyStart + 4).toInt()
-                if (stssCount <= 0 || stssCount > 500_000) return null
-                List(stssCount) { run ->
+                if (stss.bodyStart + 8 > stss.end) return null
+                val stssCountLong = data.u32(stss.bodyStart + 4)
+                if (stssCountLong !in 1L..MAX_ENTRIES) return null
+                if (stssCountLong * 4L > (stss.end - stss.bodyStart - 8).toLong()) return null
+                List(stssCountLong.toInt()) { run ->
                     val at = stss.bodyStart + 8 + run * 4
-                    if (at + 4 > stss.end) return null
-                    data.u32(at).toInt() - 1
+                    val sampleNo = data.u32(at)
+                    if (sampleNo !in 1L..countLong) return null
+                    sampleNo.toInt() - 1
                 }
             }
 
@@ -168,12 +201,13 @@ object Mp4SampleTable {
         var ctsRunOffset = ctsOffsets?.getOrNull(0)?.second ?: 0
         for (chunk in chunkOffsets.indices) {
             while (run + 1 < runs.size && runs[run + 1].first <= chunk + 1) run++
+            if (runs[run].first > chunk + 1) return null
             val perChunk = runs[run].second
             var position = chunkOffsets[chunk]
             repeat(perChunk) {
                 if (sampleIndex >= count) return null
                 val size = sizes[sampleIndex]
-                if (size <= 0 || position < 0) return null
+                if (size <= 0 || position < 0 || position > Long.MAX_VALUE - size) return null
                 if (ctsOffsets != null) {
                     if (ctsRemaining == 0 && ctsRun + 1 < ctsOffsets.size) {
                         ctsRun++
@@ -226,7 +260,7 @@ object Mp4SampleTable {
             } else if (size == 0L) {
                 size = (end - pos).toLong()
             }
-            if (size < header || pos + size > end) return null
+            if (size < header || size > (end - pos).toLong()) return null
             val box = Box(str(data, pos + 4), pos + header, pos + size.toInt())
             pos += size.toInt()
             return box

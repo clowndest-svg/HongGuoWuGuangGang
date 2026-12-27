@@ -15,6 +15,8 @@ const emit = defineEmits<{
 
 const keyword = ref('');
 const platformFilter = ref<'all' | PlatformKey>('all');
+const tabRefs = ref<Array<HTMLButtonElement | null>>([]);
+const appsPanelId = 'app-list-panel';
 
 const filterTabs: Array<{ key: 'all' | PlatformKey; label: string }> = [
   { key: 'all', label: '全部' },
@@ -22,6 +24,35 @@ const filterTabs: Array<{ key: 'all' | PlatformKey; label: string }> = [
   { key: 'desktop', label: '电脑 PC' },
   { key: 'mobile', label: '安卓手机' },
 ];
+
+const activeTabId = computed(() => `platform-tab-${platformFilter.value}`);
+
+function setTabRef(el: unknown, index: number) {
+  tabRefs.value[index] = el instanceof HTMLButtonElement ? el : null;
+}
+
+function handleTabKeydown(event: KeyboardEvent, currentIndex: number) {
+  const count = filterTabs.length;
+  let nextIndex = -1;
+  if (event.key === 'ArrowRight') {
+    nextIndex = (currentIndex + 1) % count;
+  } else if (event.key === 'ArrowLeft') {
+    nextIndex = (currentIndex - 1 + count) % count;
+  } else if (event.key === 'Home') {
+    nextIndex = 0;
+  } else if (event.key === 'End') {
+    nextIndex = count - 1;
+  }
+  if (nextIndex === -1) return;
+  event.preventDefault();
+  platformFilter.value = filterTabs[nextIndex].key;
+  tabRefs.value[nextIndex]?.focus();
+}
+
+function resetFilters() {
+  keyword.value = '';
+  platformFilter.value = 'all';
+}
 
 const filteredApps = computed(() => {
   const q = keyword.value.trim().toLowerCase();
@@ -31,9 +62,16 @@ const filteredApps = computed(() => {
     if (!matchPlat) return false;
     if (!q) return true;
     return (
-      app.name.toLowerCase().includes(q) ||
-      app.subtitle.toLowerCase().includes(q) ||
-      app.category.toLowerCase().includes(q)
+      (app.name ?? '').toLowerCase().includes(q) ||
+      (app.subtitle ?? '').toLowerCase().includes(q) ||
+      (app.category ?? '').toLowerCase().includes(q) ||
+      (app.description ?? '').toLowerCase().includes(q) ||
+      app.platforms.some(
+        (p) =>
+          (p.label ?? '').toLowerCase().includes(q) ||
+          (p.deviceSupport ?? '').toLowerCase().includes(q) ||
+          (p.key ?? '').toLowerCase().includes(q),
+      )
     );
   });
 });
@@ -50,16 +88,24 @@ const filteredApps = computed(() => {
         v-model="keyword"
         class="search-input"
         type="search"
-        placeholder="搜索软件名称或平台…"
+        aria-label="搜索软件名称、简介或适配平台"
+        placeholder="搜索软件名称、简介或适配平台…"
       />
-      <div class="tabs">
+      <div class="tabs" role="tablist" aria-label="按平台筛选软件">
         <button
-          v-for="t in filterTabs"
+          v-for="(t, idx) in filterTabs"
+          :id="`platform-tab-${t.key}`"
           :key="t.key"
+          :ref="(el) => setTabRef(el, idx)"
           type="button"
+          role="tab"
           class="tab-btn"
           :class="{ active: platformFilter === t.key }"
+          :aria-selected="platformFilter === t.key"
+          :aria-controls="appsPanelId"
+          :tabindex="platformFilter === t.key ? 0 : -1"
           @click="platformFilter = t.key"
+          @keydown="handleTabKeydown($event, idx)"
         >
           {{ t.label }}
         </button>
@@ -67,24 +113,34 @@ const filteredApps = computed(() => {
     </div>
   </section>
 
-  <section v-if="filteredApps.length" class="grid">
-    <AppCard
-      v-for="app in filteredApps"
-      :key="app.id"
-      :app="app"
-      :manifests="manifests"
-      @open="emit('open', $event)"
-    />
+  <div :id="appsPanelId" role="tabpanel" :aria-labelledby="activeTabId">
+    <section v-if="filteredApps.length" class="grid">
+      <AppCard
+        v-for="app in filteredApps"
+        :key="app.id"
+        :app="app"
+        :manifests="manifests"
+        @open="emit('open', $event)"
+      />
 
-    <div class="coming-card">
-      <div class="coming-plus">+</div>
-      <h3>更多软件持续上架中</h3>
-      <p>新软件测试完成后将同步开放 TV / 电脑 / 安卓最新版下载。</p>
+      <div class="coming-card">
+        <div class="coming-plus" aria-hidden="true">+</div>
+        <h3>更多软件持续上架中</h3>
+        <p>新软件测试完成后将同步开放 TV / 电脑 / 安卓最新版下载。</p>
+      </div>
+    </section>
+
+    <div v-else class="empty-box" role="status">
+      <p>未找到匹配软件，请清空搜索关键词或切换平台筛选后重试。</p>
+      <button
+        v-if="keyword.trim() || platformFilter !== 'all'"
+        type="button"
+        class="btn reset-btn"
+        @click="resetFilters"
+      >
+        重置筛选
+      </button>
     </div>
-  </section>
-
-  <div v-else class="empty-box">
-    未找到匹配软件，请清空搜索关键词后重试。
   </div>
 </template>
 
@@ -126,6 +182,10 @@ const filteredApps = computed(() => {
   outline: none;
   border-color: var(--border-accent);
 }
+.search-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 .tabs {
   display: flex;
   flex-wrap: wrap;
@@ -139,6 +199,11 @@ const filteredApps = computed(() => {
   color: var(--text-secondary);
   font-size: 12.5px;
   white-space: nowrap;
+}
+.tab-btn:focus-visible,
+.reset-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .tab-btn.active {
   background: var(--accent-soft);
@@ -191,6 +256,10 @@ const filteredApps = computed(() => {
   border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--bg-elev);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
 }
 
 @media (max-width: 640px) {

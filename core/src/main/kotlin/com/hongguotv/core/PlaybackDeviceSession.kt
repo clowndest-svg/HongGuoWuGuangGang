@@ -83,42 +83,41 @@ class PlaybackDeviceSession(
             recommendationSigner ?: Signer(clock, values).also { recommendationSigner = it }
     }
 
+    private val registrationLock = Any()
     private var cdid = UUID.randomUUID().toString()
     @Volatile private var ready: Profile? = null
     private var emptyModelRecoveryAt: Long? = null
 
-    @Synchronized
     internal fun profile(http: OkHttpClient): Profile {
         RequestScope.ensureActive()
-        ready?.let {
-            return it
+        ready?.let { return it }
+        synchronized(registrationLock) {
+            RequestScope.ensureActive()
+            ready?.let { return it }
+            return toProfile(registerDevice(http)).also { ready = it }
         }
-        return toProfile(registerDevice(http)).also { ready = it }
     }
 
     internal fun shouldDeferPlaybackPrefetch(now: Long): Boolean =
         ready?.shouldDeferPlaybackPrefetch(now) == true
 
-    @Synchronized
     internal fun existing(): Profile? = ready
 
     /** 未观测到结果的线路返回 null。 */
     fun routeHealthy(tag: PlaybackRouteTag): Boolean? =
         ready?.routes?.healthy(tag, System.currentTimeMillis())
 
-    @Synchronized
     internal fun takeModel(id: String, owner: Any, now: Long) = ready?.takeModel(id, owner, now)
 
     /** Recover a previously usable session only after both foreground model endpoints are empty.
      * Empty responses alone do not establish expiry. Keep fresh sessions and failed registrations,
      * and share the recovery cooldown across homepage/fullscreen repositories.
      */
-    @Synchronized
     internal fun recoverEmptyModels(
         http: OkHttpClient,
         expected: Profile,
         nowNanos: Long = System.nanoTime(),
-    ): Profile? {
+    ): Profile? = synchronized(registrationLock) {
         RequestScope.ensureActive()
         ready?.let { if (it !== expected) return it }
         if (!expected.hasPlayableModel) return null
@@ -135,8 +134,7 @@ class PlaybackDeviceSession(
      * 若其他仓库实例已替换 [expected]，直接复用替代身份，不重复注册。
      * 替代身份就绪时返回 true；失败时保留原身份。
      */
-    @Synchronized
-    internal fun rotate(http: OkHttpClient, expected: Profile? = null): Boolean {
+    internal fun rotate(http: OkHttpClient, expected: Profile? = null): Boolean = synchronized(registrationLock) {
         if (Thread.currentThread().isInterrupted) return false
         RequestScope.ensureActive()
         // 共享会话的其他仓库实例已替换该失败身份，直接复用。

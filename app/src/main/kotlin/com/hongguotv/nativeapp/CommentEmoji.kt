@@ -11,10 +11,13 @@ import android.graphics.drawable.BitmapDrawable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ImageSpan
+import android.util.SparseArray
+import com.hongguotv.core.CommentEmojiText
 
 /**
- * 评论与弹幕表情渲染器：优先绘制随包内置的高清 Fluent Emoji 位图，其余常见抖音/红果中括号表情自动映射标准
- * Unicode 彩绘表情，未知标签原样保留；支持 TextView（Spannable）与弹幕 Canvas 零拷贝测量/绘制。
+ * 评论与弹幕表情渲染器：完全对齐 `:core` [CommentEmojiText] 权威映射表，优先绘制随包内置的
+ * 语义一致高清 Fluent Emoji WebP 位图，其余表情渲染标准 Unicode 彩绘表情，未知标签原样保留；
+ * 支持 TextView（Spannable）与弹幕 Canvas 零分配热路径测量/绘制。
  */
 class CommentEmoji(private val context: Context) {
     internal sealed interface Segment {
@@ -23,203 +26,155 @@ class CommentEmoji(private val context: Context) {
         data class Glyph(val unicode: String) : Segment
     }
 
-    private val names =
+    /** 随包内置 16 枚 Fluent Emoji WebP 资源，严格按权威 Unicode 码点对齐，杜绝跨端语义漂移。 */
+    private val unicodeToAsset =
         mapOf(
-            "笑哭" to "1f602",
-            "破涕为笑" to "1f602",
-            "笑死" to "1f602",
-            "笑哭了" to "1f602",
-            "微笑" to "1f642",
-            "呲牙" to "1f601",
-            "憨笑" to "1f601",
-            "大笑" to "1f606",
-            "爽" to "1f606",
-            "哈哈" to "1f606",
-            "哈哈哈" to "1f606",
-            "狂笑" to "1f606",
-            "流泪" to "1f622",
-            "伤心" to "1f622",
-            "难过" to "1f622",
-            "大哭" to "1f62d",
-            "泪奔" to "1f62d",
-            "哭" to "1f62d",
-            "哭惹" to "1f62d",
-            "赞" to "1f44d",
-            "点赞" to "1f44d",
-            "强" to "1f44d",
-            "666" to "1f44d",
-            "赞同" to "1f44d",
-            "给力" to "1f44d",
-            "鼓掌" to "1f44f",
-            "爱心" to "2764-fe0f",
-            "比心" to "2764-fe0f",
-            "送心" to "2764-fe0f",
-            "红心" to "2764-fe0f",
-            "心动" to "2764-fe0f",
-            "玫瑰" to "1f339",
-            "玫瑰花" to "1f339",
-            "捂脸" to "1f926",
-            "捂脸哭" to "1f926",
-            "扶额" to "1f926",
-            "偷笑" to "1f92d",
-            "暗笑" to "1f92d",
-            "坏笑" to "1f92d",
-            "奸笑" to "1f92d",
-            "思考" to "1f914",
-            "疑惑" to "1f914",
-            "沉思" to "1f914",
-            "害羞" to "1f60a",
-            "愉快" to "1f60a",
-            "开心" to "1f60a",
-            "嘻嘻" to "1f60a",
-            "发怒" to "1f620",
-            "怒" to "1f620",
-            "生气" to "1f620",
-            "惊讶" to "1f62e",
-            "惊呆" to "1f62e",
-            "震惊" to "1f62e",
-            "吃惊" to "1f62e",
+            "🌹" to "1f339",
+            "👍" to "1f44d",
+            "👏" to "1f44f",
+            "😁" to "1f601",
+            "😂" to "1f602",
+            "😆" to "1f606",
+            "😊" to "1f60a",
+            "😠" to "1f620",
+            "😢" to "1f622",
+            "😭" to "1f62d",
+            "😮" to "1f62e",
+            "🙂" to "1f642",
+            "🤔" to "1f914",
+            "🤦" to "1f926",
+            "🤭" to "1f92d",
+            "❤️" to "2764-fe0f",
         )
 
-    private val unicodeGlyphs =
-        mapOf(
-            "爱慕" to "😍",
-            "色" to "😍",
-            "花痴" to "😍",
-            "星星眼" to "🤩",
-            "亲亲" to "😘",
-            "飞吻" to "😘",
-            "狗头" to "🐶",
-            "调皮" to "😜",
-            "吐舌" to "😛",
-            "尴尬" to "😅",
-            "汗" to "😅",
-            "冷汗" to "😰",
-            "惊恐" to "😱",
-            "吓" to "😱",
-            "可怜" to "🥺",
-            "委屈" to "🥺",
-            "白眼" to "🙄",
-            "翻白眼" to "🙄",
-            "无语" to "😑",
-            "晕" to "😵",
-            "吐" to "🤮",
-            "撇嘴" to "😒",
-            "抓狂" to "😫",
-            "裂开" to "🤯",
-            "石化" to "🗿",
-            "机智" to "🧐",
-            "灵机一动" to "💡",
-            "吃瓜" to "🍉",
-            "看" to "👀",
-            "来看我" to "👀",
-            "打call" to "🎉",
-            "庆祝" to "🎉",
-            "烟花" to "🎆",
-            "红包" to "🧧",
-            "礼物" to "🎁",
-            "啤酒" to "🍻",
-            "干杯" to "🍻",
-            "加油" to "💪",
-            "抱拳" to "🙏",
-            "合十" to "🙏",
-            "祈祷" to "🙏",
-            "握手" to "🤝",
-            "OK" to "👌",
-            "ok" to "👌",
-            "耶" to "✌️",
-            "火" to "🔥",
-            "心碎" to "💔",
-            "牛" to "🐮",
-            "酷" to "😎",
-            "墨镜" to "😎",
-            "闭嘴" to "🤐",
-            "嘘" to "🤫",
-            "困" to "🥱",
-            "哈欠" to "🥱",
-            "衰" to "😩",
-            "叹气" to "😮‍💨",
-            "抠鼻" to "🤔",
-            "社死" to "🫣",
-            "小红花" to "🌸",
-            "太阳" to "☀️",
-            "月亮" to "🌙",
-            "闪电" to "⚡",
-            "刀" to "🔪",
-            "钱" to "💰",
-            "药丸" to "💊",
-            "便便" to "💩",
-            "猪头" to "🐷",
-            "猫" to "🐱",
-            "100" to "💯",
-        )
+    private data class CanvasEntry(
+        val segments: List<Segment>,
+        val widths: FloatArray,
+        val totalWidth: Float,
+        val textSizePx: Float,
+        val iconSizePx: Float,
+    )
 
-    private val pattern = Regex("""(?:\[|［|【)([^\]］】]{1,20})(?:\]|］|】)""")
-    private val cache = mutableMapOf<String, Bitmap>()
+    // 与 CommentEmojiText 保持一致：仅匹配配对括号且不允许嵌套括号，兼容全角 ［...］ / 【...】。
+    private val pattern =
+        Regex("""(?:\[([^\[\]［］【】\r\n]{1,20})\]|［([^\[\]［］【】\r\n]{1,20})］|【([^\[\]［］【】\r\n]{1,20})】)""")
+    private val cache = HashMap<String, Bitmap>(24)
+    private val failedAssets = HashSet<String>()
+    private val scaledByFile = HashMap<String, SparseArray<Bitmap>>(24)
     private val parsedCache =
         object : LinkedHashMap<String, List<Segment>>(128, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Segment>>?): Boolean =
                 size > 512
         }
-    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val canvasCache =
+        object : LinkedHashMap<String, CanvasEntry>(128, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CanvasEntry>?): Boolean =
+                size > 256
+        }
+    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fontMetrics = Paint.FontMetrics()
     private val dstRect = RectF()
 
-    private fun loadBitmap(file: String): Bitmap? =
-        cache[file]
-            ?: runCatching {
-                    context.assets.open("comment_emoji/$file.webp").use {
-                        BitmapFactory.decodeStream(it)
-                    }
-                }
-                .getOrNull()
-                ?.also { cache[file] = it }
+    private fun needsProcessing(text: String): Boolean =
+        text.indexOf('[') >= 0 ||
+            text.indexOf('［') >= 0 ||
+            text.indexOf('【') >= 0 ||
+            text.indexOf('\uFFFC') >= 0
 
-    internal fun tokenize(text: String): List<Segment> {
-        if (!text.contains('[') && !text.contains('［') && !text.contains('【')) {
-            return listOf(Segment.Plain(text))
+    private fun loadBitmap(file: String): Bitmap? {
+        if (file in failedAssets) return null
+        cache[file]?.let { return it }
+        val decoded =
+            runCatching {
+                context.assets.open("comment_emoji/$file.webp").use {
+                    BitmapFactory.decodeStream(it)
+                }
+            }.getOrNull()
+        if (decoded != null) {
+            cache[file] = decoded
+        } else {
+            failedAssets += file
         }
-        parsedCache[text]?.let { return it }
-        val result = mutableListOf<Segment>()
-        var cursor = 0
-        for (match in pattern.findAll(text)) {
-            val tag = match.groupValues[1]
-            val asset = names[tag]
-            val glyph = if (asset == null) unicodeGlyphs[tag] ?: com.hongguotv.core.CommentEmojiText.lookup(match.value) else null
-            if (asset == null && glyph == null) continue
-            if (match.range.first > cursor) {
-                result += Segment.Plain(text.substring(cursor, match.range.first))
-            }
-            if (asset != null) result += Segment.Asset(asset, match.value)
-            else if (glyph != null) result += Segment.Glyph(glyph)
-            cursor = match.range.last + 1
-        }
-        if (cursor < text.length) {
-            result += Segment.Plain(text.substring(cursor))
-        }
-        val finalized = if (result.isEmpty()) listOf(Segment.Plain(text)) else result
-        parsedCache[text] = finalized
-        return finalized
+        return decoded
     }
 
-    /** 计算带表情弹幕在 Canvas 上的实际渲染宽度，确保排程防重叠间距准确。 */
-    fun measureCanvasWidth(text: String, paint: Paint, iconSizePx: Float): Float {
-        val segments = tokenize(text)
-        if (segments.size == 1 && segments[0] is Segment.Plain) {
-            return paint.measureText(text)
+    /** 按 (file, px) 预缩放位图并缓存于 SparseArray，热路径零 String/装箱分配。 */
+    private fun loadScaledBitmap(file: String, iconPx: Int): Bitmap? {
+        val px = iconPx.coerceAtLeast(1)
+        val sizes = scaledByFile[file]
+        sizes?.get(px)?.let { return it }
+        val base = loadBitmap(file) ?: return null
+        val scaled =
+            if (base.width == px && base.height == px) base
+            else runCatching { Bitmap.createScaledBitmap(base, px, px, true) }.getOrDefault(base)
+        val target = sizes ?: SparseArray<Bitmap>(2).also { scaledByFile[file] = it }
+        if (target.size() >= 2 && target.indexOfKey(px) < 0) {
+            target.removeAt(0)
         }
+        target.put(px, scaled)
+        return scaled
+    }
+
+    private fun canvasEntry(text: String, paint: Paint, iconSizePx: Float): CanvasEntry {
+        val textSizePx = paint.textSize
+        canvasCache[text]?.let { cached ->
+            if (cached.textSizePx == textSizePx && cached.iconSizePx == iconSizePx) return cached
+        }
+        val segments = tokenize(text)
         val pad = iconSizePx * 0.08f
-        var width = 0f
-        for (seg in segments) {
-            width += when (seg) {
+        val widths = FloatArray(segments.size)
+        var total = 0f
+        for (i in segments.indices) {
+            val w = when (val seg = segments[i]) {
                 is Segment.Plain -> paint.measureText(seg.text)
                 is Segment.Asset -> if (loadBitmap(seg.file) != null) iconSizePx + pad else paint.measureText(seg.raw)
                 is Segment.Glyph -> paint.measureText(seg.unicode)
             }
+            widths[i] = w
+            total += w
         }
-        return width
+        return CanvasEntry(segments, widths, total, textSizePx, iconSizePx).also {
+            canvasCache[text] = it
+        }
     }
 
-    /** 在弹幕 Canvas 上图文混排绘制纯文本、随包高清表情位图与 Unicode 彩绘表情。 */
+    internal fun tokenize(text: String): List<Segment> {
+        if (!needsProcessing(text)) {
+            return listOf(Segment.Plain(text))
+        }
+        parsedCache[text]?.let { return it }
+        val cleaned = if (text.indexOf('\uFFFC') >= 0) text.replace("\uFFFC", "") else text
+        val result = mutableListOf<Segment>()
+        var cursor = 0
+        for (match in pattern.findAll(cleaned)) {
+            val normalized = CommentEmojiText.normalizeBracketTag(match.value)
+            val bareName =
+                match.groupValues[1].ifEmpty { match.groupValues[2] }.ifEmpty { match.groupValues[3] }
+            val glyph = CommentEmojiText.lookup(normalized) ?: CommentEmojiText.lookupName(bareName)
+            if (glyph == null) continue
+            val asset = unicodeToAsset[glyph]
+            if (match.range.first > cursor) {
+                result += Segment.Plain(cleaned.substring(cursor, match.range.first))
+            }
+            if (asset != null) result += Segment.Asset(asset, match.value)
+            else result += Segment.Glyph(glyph)
+            cursor = match.range.last + 1
+        }
+        if (cursor < cleaned.length) {
+            result += Segment.Plain(cleaned.substring(cursor))
+        }
+        val finalized = if (result.isEmpty()) listOf(Segment.Plain(cleaned)) else result
+        parsedCache[text] = finalized
+        return finalized
+    }
+
+    /** 计算带表情弹幕在 Canvas 上的实际渲染宽度，纯文本零分配直算，含表情文本复用段宽缓存。 */
+    fun measureCanvasWidth(text: String, paint: Paint, iconSizePx: Float): Float {
+        if (!needsProcessing(text)) return paint.measureText(text)
+        return canvasEntry(text, paint, iconSizePx).totalWidth
+    }
+
+    /** 在弹幕 Canvas 上图文混排绘制纯文本、预缩放高清表情位图与 Unicode 彩绘表情。 */
     fun drawCanvasText(
         canvas: Canvas,
         text: String,
@@ -230,43 +185,50 @@ class CommentEmoji(private val context: Context) {
         outline: Paint,
         hasOutline: Boolean,
     ) {
-        val segments = tokenize(text)
-        if (segments.size == 1 && segments[0] is Segment.Plain) {
+        if (!needsProcessing(text)) {
             if (hasOutline) canvas.drawText(text, x, baselineY, outline)
             canvas.drawText(text, x, baselineY, fill)
             return
         }
+        val entry = canvasEntry(text, fill, iconSizePx)
+        val segments = entry.segments
+        if (segments.size == 1 && segments[0] is Segment.Plain) {
+            val plain = (segments[0] as Segment.Plain).text
+            if (hasOutline) canvas.drawText(plain, x, baselineY, outline)
+            canvas.drawText(plain, x, baselineY, fill)
+            return
+        }
         val pad = iconSizePx * 0.08f
-        val fm = fill.fontMetrics
-        val iconTop = baselineY + (fm.ascent + fm.descent - iconSizePx) / 2f
+        fill.getFontMetrics(fontMetrics)
+        val iconTop = kotlin.math.round(baselineY + (fontMetrics.ascent + fontMetrics.descent - iconSizePx) / 2f)
+        val iconPx = kotlin.math.round(iconSizePx).toInt().coerceAtLeast(1)
         bitmapPaint.alpha = fill.alpha
         var cursorX = x
-        for (seg in segments) {
+        for (i in segments.indices) {
+            val seg = segments[i]
+            val segWidth = entry.widths[i]
             when (seg) {
                 is Segment.Plain -> {
                     if (hasOutline) canvas.drawText(seg.text, cursorX, baselineY, outline)
                     canvas.drawText(seg.text, cursorX, baselineY, fill)
-                    cursorX += fill.measureText(seg.text)
                 }
                 is Segment.Asset -> {
-                    val bmp = loadBitmap(seg.file)
+                    val bmp = loadScaledBitmap(seg.file, iconPx)
                     if (bmp != null) {
-                        val left = cursorX + pad / 2f
-                        dstRect.set(left, iconTop, left + iconSizePx, iconTop + iconSizePx)
+                        val left = kotlin.math.round(cursorX + pad / 2f)
+                        dstRect.set(left, iconTop, left + iconPx, iconTop + iconPx)
                         canvas.drawBitmap(bmp, null, dstRect, bitmapPaint)
-                        cursorX += iconSizePx + pad
                     } else {
                         if (hasOutline) canvas.drawText(seg.raw, cursorX, baselineY, outline)
                         canvas.drawText(seg.raw, cursorX, baselineY, fill)
-                        cursorX += fill.measureText(seg.raw)
                     }
                 }
                 is Segment.Glyph -> {
                     // 彩色 Unicode 表情不叠黑描边，避免字形被描边糊黑。
                     canvas.drawText(seg.unicode, cursorX, baselineY, fill)
-                    cursorX += fill.measureText(seg.unicode)
                 }
             }
+            cursorX += segWidth
         }
     }
 

@@ -264,16 +264,16 @@ class DesktopBridgeTest {
             assertEquals(401, unauth.code)
             unauth.close()
 
-            // 2. 带正确 Token 放行 + CORS 白名单校验
+            // 2. 带正确 Token 放行 + CORS 白名单校验（打包态仅放行 APP_ORIGIN，无 VITE_DEV_SERVER_URL 时拒绝 localhost:5173）
             val ok = http.newCall(
                 Request.Builder()
                     .url("http://127.0.0.1:${app.port}/api/health")
-                    .header("Origin", "http://localhost:5173")
+                    .header("Origin", HttpEndpoint.APP_ORIGIN)
                     .header("X-Bridge-Token", "secret-token-123456")
                     .build(),
             ).execute()
             assertEquals(200, ok.code)
-            assertEquals("http://localhost:5173", ok.header("Access-Control-Allow-Origin"))
+            assertEquals(HttpEndpoint.APP_ORIGIN, ok.header("Access-Control-Allow-Origin"))
             assertTrue(ok.header("Access-Control-Allow-Headers")!!.contains("Range"))
             assertEquals("Content-Range, Content-Length, Accept-Ranges", ok.header("Access-Control-Expose-Headers"))
             val healthJson = JSONObject(ok.body!!.string())
@@ -916,6 +916,728 @@ class DesktopBridgeTest {
                     assertEquals(1, reserved.getJSONArray("pendingReservations").length())
                 }
             }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ffmpegWatchdogPauseResumeDoesNotKillHealthyProcessAndBoundsThreads() {
+        var now = 0L
+        val bundled = java.io.File("../desktop/resources/ffmpeg/ffmpeg.exe")
+        val exe = if (bundled.isFile) bundled.absolutePath else "ffmpeg"
+        ServerSocket(0, 2, java.net.InetAddress.getByName("127.0.0.1")).use { server ->
+            val url = "http://127.0.0.1:${server.localPort}/movie"
+            Ffmpeg(exe, clock = { now }).use { encoder ->
+                assertTrue(encoder.configuredThreads in 1..4)
+                val job = encoder.mp4(url)
+                try {
+                    server.soTimeout = 5000
+                    server.accept().use {
+                        assertTrue(job.process.isAlive)
+                        job.activity()
+                        job.setClientWriting(true)
+                        // 模拟暂停 120 秒（远超 45 秒常规阈值，但在 1800 秒背压窗口内）
+                        now = java.util.concurrent.TimeUnit.SECONDS.toNanos(120)
+                        job.checkTimeout()
+                        assertTrue("暂停 120s 不应被看门狗误杀", job.process.isAlive)
+
+                        // 恢复播放：setClientWriting(false) 必须先刷新 lastData 再清标志，避免竞态误杀
+                        job.setClientWriting(false)
+                        job.checkTimeout()
+                        assertTrue("解除暂停瞬间不应因竞态被 45s 阈值误杀", job.process.isAlive)
+
+                        now = java.util.concurrent.TimeUnit.SECONDS.toNanos(164)
+                        job.checkTimeout()
+                        assertTrue("恢复后 44s 内仍应存活", job.process.isAlive)
+
+                        // 非 clientWriting 状态下超过 45s 真卡死应立即终止
+                        now = java.util.concurrent.TimeUnit.SECONDS.toNanos(166)
+                        job.checkTimeout()
+                        assertTrue(job.process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS))
+                        assertFalse("真实卡死超过 45s 必须结束进程", job.process.isAlive)
+                    }
+                } finally {
+                    job.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun streamingClientsClearCallTimeoutAndEnforcePublicAddressGuard() {
+        val apiHttp = OkHttpClient.Builder()
+            .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
+            .cookieJar(com.hongguotv.core.MemoryCookies())
+            .build()
+
+        val streamHttp = streamingHttpClient(apiHttp)
+        assertEquals(0, streamHttp.callTimeoutMillis)
+        assertEquals(10_000, streamHttp.connectTimeoutMillis)
+        assertEquals(30_000, streamHttp.readTimeoutMillis)
+        assertSame(okhttp3.CookieJar.NO_COOKIES, streamHttp.cookieJar)
+
+        val relayHttp = TvRelayServer.mediaHttp(apiHttp)
+        assertEquals(0, relayHttp.callTimeoutMillis)
+        assertEquals(10_000, relayHttp.connectTimeoutMillis)
+        assertEquals(30_000, relayHttp.readTimeoutMillis)
+        assertSame(okhttp3.CookieJar.NO_COOKIES, relayHttp.cookieJar)
+        assertEquals(java.net.Proxy.NO_PROXY, relayHttp.proxy)
+
+        val privateAndReserved = listOf(
+            "127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1",
+            "169.254.169.254", "100.64.0.1", "100.127.255.254",
+            "198.18.0.1", "0.0.0.0", "224.0.0.1",
+            "::1", "fe80::1", "fc00::1", "fd12:3456::1",
+            "2002:c000:0201::1", "2001:0000:4136::1", "2001:db8::1",
+        )
+        for (ip in privateAndReserved) {
+            assertFalse("应拦截非公网地址: $ip", PublicAddressGuard.isPublic(java.net.InetAddress.getByName(ip)))
+        }
+        for (ip in listOf("1.1.1.1", "8.8.8.8", "223.5.5.5", "2400:3200::1")) {
+            assertTrue("应放行公网地址: $ip", PublicAddressGuard.isPublic(java.net.InetAddress.getByName(ip)))
+        }
+    }
+
+    @Test
+    fun coverProxyIsolatesCookiesBlocksDnsRebindingSsrfAndHttpsDowngrade() {
+        val dir = Files.createTempDirectory("cover-ssrf-test-")
+        try {
+            val fakeJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0, 16)
+            var cookieLoaded = false
+            var cookieSaved = false
+            var sawCookieHeader = false
+            val sessionJar = object : okhttp3.CookieJar {
+                override fun saveFromResponse(url: okhttp3.HttpUrl, cookies: List<okhttp3.Cookie>) {
+                    cookieSaved = true
+                }
+
+                override fun loadForRequest(url: okhttp3.HttpUrl): List<okhttp3.Cookie> {
+                    cookieLoaded = true
+                    return listOf(
+                        okhttp3.Cookie.Builder()
+                            .name("sessionid")
+                            .value("secret-session")
+                            .domain("snssdk.com")
+                            .build(),
+                    )
+                }
+            }
+            val cookieBaseHttp = OkHttpClient.Builder()
+                .cookieJar(sessionJar)
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    if (req.header("Cookie") != null) sawCookieHeader = true
+                    if (req.url.encodedPath == "/downgrade.jpg") {
+                        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(302).message("Found")
+                            .header("Location", "http://p3-reading-sign.fqnovelpic.com/plain.jpg")
+                            .body("".toResponseBody()).build()
+                    } else {
+                        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                            .header("Content-Type", "image/jpeg")
+                            .header("Set-Cookie", "sessionid=mutated; Path=/")
+                            .body(fakeJpeg.toResponseBody()).build()
+                    }
+                }
+                .build()
+            val proxy = CoverProxy(dir, cookieBaseHttp, convertHeic = { it })
+            assertSame(okhttp3.CookieJar.NO_COOKIES, proxy.coverHttp.cookieJar)
+
+            val server = HttpEndpoint("127.0.0.1", 0, "cover-sec-test")
+            server.start { exchange -> proxy.serve(exchange) }
+            val caller = OkHttpClient()
+            try {
+                val enc = java.net.URLEncoder.encode("https://cdn.snssdk.com/cover/safe.jpg", Charsets.UTF_8)
+                caller.newCall(
+                    Request.Builder().url("http://127.0.0.1:${server.port}/api/cover?url=$enc&token=${proxy.token}").build(),
+                ).execute().use { resp ->
+                    assertEquals(200, resp.code)
+                    assertArrayEquals(fakeJpeg, resp.body!!.bytes())
+                }
+                assertFalse("封面代理不得读取主会话 Cookie", cookieLoaded)
+                assertFalse("封面代理不得回写主会话 Cookie", cookieSaved)
+                assertFalse("封面请求不得携带 Cookie 头", sawCookieHeader)
+
+                val encDown = java.net.URLEncoder.encode("https://p3-reading-sign.fqnovelpic.com/downgrade.jpg", Charsets.UTF_8)
+                caller.newCall(
+                    Request.Builder().url("http://127.0.0.1:${server.port}/api/cover?url=$encDown&token=${proxy.token}").build(),
+                ).execute().use { resp ->
+                    assertEquals(502, resp.code)
+                    assertEquals("COVER_REDIRECT", JSONObject(resp.body!!.string()).getString("code"))
+                }
+            } finally {
+                server.close()
+            }
+
+            // DNS 重绑定解析到回环/元数据/CGNAT 地址必须在建连前被拦截
+            val rebindDir = Files.createTempDirectory("cover-rebind-test-")
+            try {
+                val rebindHttp = OkHttpClient.Builder()
+                    .dns(object : okhttp3.Dns {
+                        override fun lookup(hostname: String): List<java.net.InetAddress> = listOf(
+                            java.net.InetAddress.getByName("127.0.0.1"),
+                            java.net.InetAddress.getByName("169.254.169.254"),
+                            java.net.InetAddress.getByName("100.64.0.1"),
+                        )
+                    })
+                    .build()
+                val rebindProxy = CoverProxy(rebindDir, rebindHttp, convertHeic = { it })
+                val thrown = assertThrows(java.net.UnknownHostException::class.java) {
+                    rebindProxy.coverHttp.newCall(
+                        Request.Builder().url("https://p3-reading-sign.fqnovelpic.com/rebind.jpg").build(),
+                    ).execute()
+                }
+                assertTrue(thrown.message.orEmpty().contains("内部地址"))
+            } finally {
+                rebindDir.toFile().deleteRecursively()
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun playbackPrefetchCacheKeyIncludesMaxQualityAndEvictsLruAtSessionLimit() {
+        val mp4 = trackedMovie("hvc1")
+        val postHits = java.util.concurrent.atomic.AtomicInteger()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("OK")
+            if (request.url.host == "cdn.example.org") {
+                response.code(206).header("Content-Range", "bytes 0-${mp4.lastIndex}/${mp4.size}")
+                    .body(mp4.toResponseBody())
+            } else {
+                val primary = request.method == "POST"
+                if (primary) postHits.incrementAndGet()
+                val quality = if (primary) 720 else 1080
+                val codec = if (primary) "h264" else "bytevc1"
+                val model = """{"video_list":[{"codec_type":"$codec","vwidth":$quality,"vheight":1920,
+                    "bitrate":1500000,"main_url":"https://cdn.example.org/$quality.mp4"}]}"""
+                val data = if (primary) {
+                    """{"video_model":$model}"""
+                } else {
+                    """{"123":{"video_model":$model},"456":{"video_model":$model}}"""
+                }
+                response.code(200).body("""{"code":0,"data":$data}""".toResponseBody())
+            }
+            response.build()
+        }.build()
+
+        val device = PlaybackDeviceSession { DeviceRegister.Registered("100", "200") }
+        val repo = ContentRepository(http, playbackSession = device)
+        val probe = Ffmpeg.Probe("test", true, true, true, true, true)
+        MediaInputs().use { inputs ->
+            Ffmpeg("unused", probe).use { encoder ->
+                PlaybackApi(repo, inputs, encoder).use { api ->
+                    // 1. 以 720P 播放 123 并预取下一集 456（仅缓存 720P 阶梯）
+                    val first = api.open(
+                        json(
+                            "episodeId" to "123",
+                            "maxQuality" to 720,
+                            "allowDirectHevc" to true,
+                            "nextEpisodeIds" to org.json.JSONArray(listOf("456")),
+                        ),
+                        7788,
+                    )
+                    assertEquals(720, first.getInt("quality"))
+                    val waitDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(4)
+                    while (!api.hasPrefetched("456", 720, true) && System.nanoTime() < waitDeadline) {
+                        Thread.sleep(15)
+                    }
+                    assertTrue("后台应按 (456, 720, includeVvc=true) 写入预取缓存", api.hasPrefetched("456", 720, true))
+                    assertFalse("不同 maxQuality 不应命中同一预取键", api.hasPrefetched("456", 1080, true))
+
+                    // 2. 切换至 1080P 打开 456：必须绕过 720P 预取缓存并拉取 1080P 升级流
+                    val upgraded = api.open(
+                        json("episodeId" to "456", "maxQuality" to 1080, "allowDirectHevc" to true),
+                        7788,
+                    )
+                    assertEquals(1080, upgraded.getInt("quality"))
+                    assertTrue("720P 预取缓存不应被 1080P 请求误消费", api.hasPrefetched("456", 720, true))
+
+                    // 3. 以 720P 打开 456：直接命中预取缓存（零新增 POST 网络请求）
+                    val postsBeforeHit = postHits.get()
+                    val hit720 = api.open(
+                        json("episodeId" to "456", "maxQuality" to 720, "allowDirectHevc" to true),
+                        7788,
+                    )
+                    assertEquals(720, hit720.getInt("quality"))
+                    assertEquals(postsBeforeHit, postHits.get())
+
+                    // 4. 超过 24 个会话上限时自动淘汰最久未活动会话（LRU），而不是 409 拒绝
+                    val ids = mutableListOf(first.getString("streamId"), upgraded.getString("streamId"), hit720.getString("streamId"))
+                    repeat(23) {
+                        ids += api.open(json("episodeId" to "123", "maxQuality" to 720, "allowDirectHevc" to true), 7788).getString("streamId")
+                    }
+                    assertEquals(26, ids.size)
+                    assertEquals("SESSION_CLOSED", assertThrows(HttpFailure::class.java) { api.status(ids.first()) }.code)
+                    assertEquals("ready", api.status(ids.last()).getString("state"))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun httpEndpointRejectsOriginNullAllowsAppOriginAndOmitsAcaoOn401() {
+        val tempDir = Files.createTempDirectory("desktop-cors-test-")
+        val freeRelayPort = ServerSocket(0).use { it.localPort }
+        val app = DesktopBridgeApp(
+            BridgeConfig(
+                port = 0,
+                token = "secret-cors-token-999",
+                ffmpegPath = "non-existent-ffmpeg",
+                dataDir = tempDir,
+                relayPort = freeRelayPort,
+            ),
+        )
+        app.start()
+        val http = OkHttpClient()
+        try {
+            val healthUrl = "http://127.0.0.1:${app.port}/api/health"
+
+            // 1. 严格拒绝 Origin: null（GET 与 OPTIONS 均返回 403 且无 ACAO）
+            http.newCall(
+                Request.Builder().url(healthUrl)
+                    .header("Origin", "null")
+                    .header("X-Bridge-Token", "secret-cors-token-999")
+                    .build(),
+            ).execute().use { resp ->
+                assertEquals(403, resp.code)
+                assertNull(resp.header("Access-Control-Allow-Origin"))
+                assertEquals("ORIGIN_DENIED", JSONObject(resp.body!!.string()).getString("code"))
+            }
+            http.newCall(
+                Request.Builder().url(healthUrl)
+                    .method("OPTIONS", null)
+                    .header("Origin", "null")
+                    .build(),
+            ).execute().use { resp ->
+                assertEquals(403, resp.code)
+                assertNull(resp.header("Access-Control-Allow-Origin"))
+            }
+
+            // 2. 放行打包版专用安全协议 Origin: hongguo-app://local（含 OPTIONS 预检与 Private Network Access）
+            http.newCall(
+                Request.Builder().url(healthUrl)
+                    .method("OPTIONS", null)
+                    .header("Origin", HttpEndpoint.APP_ORIGIN)
+                    .header("Access-Control-Request-Private-Network", "true")
+                    .build(),
+            ).execute().use { resp ->
+                assertEquals(204, resp.code)
+                assertEquals(HttpEndpoint.APP_ORIGIN, resp.header("Access-Control-Allow-Origin"))
+                assertEquals("true", resp.header("Access-Control-Allow-Private-Network"))
+            }
+            http.newCall(
+                Request.Builder().url(healthUrl)
+                    .header("Origin", HttpEndpoint.APP_ORIGIN)
+                    .header("X-Bridge-Token", "secret-cors-token-999")
+                    .build(),
+            ).execute().use { resp ->
+                assertEquals(200, resp.code)
+                assertEquals(HttpEndpoint.APP_ORIGIN, resp.header("Access-Control-Allow-Origin"))
+            }
+
+            // 2b. 未配置 VITE_DEV_SERVER_URL 时，打包态必须拒绝 http://localhost:5173 防止本机 5173 端口越权
+            assertEquals("http://localhost:5173", HttpEndpoint.resolveDevOrigin("http://localhost:5173/"))
+            assertNull(HttpEndpoint.resolveDevOrigin(null))
+            if (HttpEndpoint.devOrigin == null) {
+                http.newCall(
+                    Request.Builder().url(healthUrl)
+                        .header("Origin", "http://localhost:5173")
+                        .header("X-Bridge-Token", "secret-cors-token-999")
+                        .build(),
+                ).execute().use { resp ->
+                    assertEquals(403, resp.code)
+                    assertNull("打包态未配 devOrigin 时不得放行 localhost:5173", resp.header("Access-Control-Allow-Origin"))
+                }
+            }
+
+            // 3. 未鉴权 401 绝不输出 Access-Control-Allow-Origin（防止指纹探测）
+            for (origin in listOfNotNull(HttpEndpoint.APP_ORIGIN, HttpEndpoint.devOrigin)) {
+                http.newCall(
+                    Request.Builder().url(healthUrl)
+                        .header("Origin", origin)
+                        .build(),
+                ).execute().use { resp ->
+                    assertEquals(401, resp.code)
+                    assertNull("401 未鉴权响应不得携带 ACAO", resp.header("Access-Control-Allow-Origin"))
+                    assertNull("401 未鉴权响应不得携带 ACAH", resp.header("Access-Control-Allow-Headers"))
+                }
+                http.newCall(
+                    Request.Builder().url("http://127.0.0.1:${app.port}/api/cover?url=https://p3-reading-sign.fqnovelpic.com/a.jpg")
+                        .header("Origin", origin)
+                        .build(),
+                ).execute().use { resp ->
+                    assertEquals(401, resp.code)
+                    assertNull("/api/cover 401 不得携带 ACAO", resp.header("Access-Control-Allow-Origin"))
+                }
+            }
+        } finally {
+            app.close()
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unreservePartialReadbackFailureNeverFailsOpenAndRespectsRequestScopeCancel() {
+        val dir = Files.createTempDirectory("desktop-unreserve-p1-")
+        try {
+            var failOnline = false
+            var failPending = false
+            var keepItemInPending = false
+            var onPendingReadback: (() -> Unit)? = null
+
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                val req = chain.request()
+                val res = Response.Builder().request(req).protocol(Protocol.HTTP_1_1).message("OK")
+                when (req.url.encodedPath) {
+                    "/reading/bookapi/search/uncover_subscribe/v1/" -> {
+                        res.code(200).body("""{"code":0}""".toResponseBody())
+                    }
+                    "/reading/user/subscribe/list/v0/" -> {
+                        val isOnline = req.url.queryParameter("is_online") == "true"
+                        if (isOnline && failOnline) {
+                            res.code(500).message("Server Error").body("".toResponseBody())
+                        } else if (!isOnline && failPending) {
+                            res.code(500).message("Server Error").body("".toResponseBody())
+                        } else {
+                            if (!isOnline) onPendingReadback?.invoke()
+                            val items = if (!isOnline && keepItemInPending) {
+                                """{"item_id":"123456","item_type":3,"is_online":false,"name":"待上线新季"}"""
+                            } else {
+                                ""
+                            }
+                            res.code(200).body("""{"code":0,"data":{"has_more":false,"subscribe_items":[$items]}}""".toResponseBody())
+                        }
+                    }
+                    else -> res.code(200).body("""{"code":0,"data":{}}""".toResponseBody())
+                }
+                res.build()
+            }.build()
+
+            LocalState(dir).use { local ->
+                AccountApi(dir, http, local).use { api ->
+                    val credsField = AccountApi::class.java.getDeclaredField("currentCredentials").apply { isAccessible = true }
+                    credsField.set(api, com.hongguotv.core.AccountCredentials("sessionid=test"))
+
+                    // 1. online 回读失败（online == null）而 pending 为空：严格 && 确认，绝不能 fail-open 为 true
+                    failOnline = true
+                    failPending = false
+                    val onlineFailed = api.unreserve(JSONObject().put("seriesId", "reservation:123456"))
+                    assertTrue(onlineFailed.getBoolean("ok"))
+                    assertFalse("online 回读失败时 confirmed 必须为 false", onlineFailed.getBoolean("confirmed"))
+
+                    // 2. pending 回读失败（pending == null）而 online 为空：同样必须返回 confirmed = false
+                    failOnline = false
+                    failPending = true
+                    val pendingFailed = api.unreserve(JSONObject().put("seriesId", "reservation:123456"))
+                    assertTrue(pendingFailed.getBoolean("ok"))
+                    assertFalse("pending 回读失败时 confirmed 必须为 false", pendingFailed.getBoolean("confirmed"))
+
+                    // 3. 两组均成功且不含目标条目时才确认成功
+                    failOnline = false
+                    failPending = false
+                    val bothOk = api.unreserve(JSONObject().put("seriesId", "reservation:123456"))
+                    assertTrue(bothOk.getBoolean("ok"))
+                    assertTrue(bothOk.getBoolean("confirmed"))
+
+                    // 4. 初次回读未消失进入退避等待时，取消 RequestScope 应立即中止而不空等 750ms
+                    keepItemInPending = true
+                    val scope = com.hongguotv.core.RequestScope()
+                    val cancelTriggered = java.util.concurrent.atomic.AtomicBoolean(false)
+                    onPendingReadback = {
+                        if (cancelTriggered.compareAndSet(false, true)) {
+                            kotlin.concurrent.thread(isDaemon = true, name = "cancel-unreserve-test") {
+                                Thread.sleep(30)
+                                scope.cancel()
+                            }
+                        }
+                    }
+                    val startNs = System.nanoTime()
+                    assertThrows(java.io.InterruptedIOException::class.java) {
+                        scope.run { api.unreserve(JSONObject().put("seriesId", "reservation:123456")) }
+                    }
+                    val elapsedMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+                    assertTrue("RequestScope 取消后应立即中止退避等待，实际耗时 ${elapsedMs}ms", elapsedMs < 600L)
+                }
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bridgeConfigPrefersEnvTokenOverCliArgAndFallsBackToCliArg() {
+        val fromEnv = BridgeConfig.parse(
+            arrayOf("--port=9090", "--token=cli-fallback-token"),
+            mapOf(BridgeConfig.TOKEN_ENV to "env-priority-token"),
+        )
+        assertEquals(9090, fromEnv.port)
+        assertEquals("env-priority-token", fromEnv.token)
+
+        val blankEnvFallsBack = BridgeConfig.parse(
+            arrayOf("--token=cli-fallback-token"),
+            mapOf(BridgeConfig.TOKEN_ENV to "   "),
+        )
+        assertEquals("cli-fallback-token", blankEnvFallsBack.token)
+
+        val noEnvFallsBack = BridgeConfig.parse(
+            arrayOf("--token=cli-only-token"),
+            emptyMap(),
+        )
+        assertEquals("cli-only-token", noEnvFallsBack.token)
+
+        val generated = BridgeConfig.parse(emptyArray(), emptyMap())
+        assertTrue("未提供令牌时应自动生成随机令牌", generated.token.length >= 32)
+    }
+
+    @Test
+    fun localStateRecoversCorruptUtf8RetriesAccessDeniedAndEnforcesBookmarkAndOverrideCaps() {
+        val dir = Files.createTempDirectory("bridge-local-p1-")
+        try {
+            val badUtf8 = byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x80.toByte(), 0xC0.toByte())
+            Files.write(dir.resolve("state.json"), badUtf8)
+            Files.write(dir.resolve("history.json"), badUtf8)
+
+            assertEquals(500, LocalState.MAX_BOOKMARKS)
+            assertEquals(500, LocalState.MAX_OVERRIDES)
+
+            LocalState(dir, maxBookmarks = 3, maxOverrides = 3).use { state ->
+                assertTrue(state.values("bookmarks").isEmpty())
+                assertTrue(state.values("localHistory").isEmpty())
+
+                for (i in 1..5) {
+                    state.set("bookmarks", "ep1-${i * 100}", json("episodeId" to "ep1", "createdAt" to (i * 100L)))
+                }
+                val bookmarks = state.values("bookmarks")
+                assertEquals(3, bookmarks.size)
+                assertEquals(setOf(300L, 400L, 500L), bookmarks.map { it.getLong("createdAt") }.toSet())
+
+                for (i in 1..5) {
+                    state.set("overrides", "series_$i", json("updatedAt" to (i * 10L), "speed" to 1.25))
+                }
+                val overrides = state.snapshot().getJSONObject("overrides")
+                assertEquals(3, overrides.length())
+                assertEquals(setOf("series_3", "series_4", "series_5"), overrides.keySet())
+            }
+
+            val corruptState = Files.newDirectoryStream(dir, "state.json.corrupt-*").use { it.single() }
+            assertArrayEquals(badUtf8, Files.readAllBytes(corruptState))
+            val corruptHistory = Files.newDirectoryStream(dir, "history.json.corrupt-*").use { it.single() }
+            assertArrayEquals(badUtf8, Files.readAllBytes(corruptHistory))
+
+            // 模拟 Windows 杀软短时 AccessDeniedException 文件锁：重试退避后成功替换
+            val target = dir.resolve("retry-test.json")
+            var attempts = 0
+            val backoffDelays = mutableListOf<Long>()
+            replaceFile(
+                file = target,
+                contents = """{"ok":true}""",
+                maxMoveAttempts = 4,
+                backoffMs = { attempt -> 10L * (attempt + 1) },
+                sleeper = { backoffDelays += it },
+                mover = { src, dst ->
+                    attempts++
+                    if (attempts < 3) throw java.nio.file.AccessDeniedException(dst.toString())
+                    Files.move(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                },
+            )
+            assertEquals(3, attempts)
+            assertEquals(listOf(10L, 20L), backoffDelays)
+            assertEquals("""{"ok":true}""", Files.readString(target, Charsets.UTF_8))
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ffmpegEscapesPercentInHlsSegmentDirectoryWithoutBreakingSegmentFormat() {
+        val base = Files.createTempDirectory("hg-100%fan-")
+        val trickyDir = base.resolve("sub%d-dir")
+        try {
+            val pattern = hlsSegmentPattern(trickyDir)
+            val sep = trickyDir.fileSystem.separator
+            assertTrue("目录中的 % 必须转义为 %%: $pattern", pattern.contains("100%%fan"))
+            assertTrue("子目录中的 %d 必须转义为 %%d: $pattern", pattern.contains("sub%%d-dir"))
+            assertTrue("分片文件名模板 %d 不得被二次转义: $pattern", pattern.endsWith("${sep}segment-%d.ts"))
+            assertFalse(pattern.endsWith("segment-%%d.ts"))
+
+            Ffmpeg("unused", Ffmpeg.Probe("test", true, true, true, true, true)).use { encoder ->
+                val args = encoder.buildHlsArgs("http://127.0.0.1:9999/input", trickyDir, 0.0, 0L)
+                val segFlagIdx = args.indexOf("-hls_segment_filename")
+                assertTrue(segFlagIdx >= 0)
+                assertEquals(pattern, args[segFlagIdx + 1])
+                assertEquals(trickyDir.resolve("index.m3u8").toString(), args.last())
+            }
+        } finally {
+            base.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun accountApiCloseShutsDownPhoneDispatcherAndCloudPropagatesParentScopeCancel() {
+        val dir = Files.createTempDirectory("account-shutdown-p1-")
+        try {
+            val cloudStarted = java.util.concurrent.CountDownLatch(1)
+            val observedCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null)
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                val req = chain.request()
+                when {
+                    req.url.host == "security.snssdk.com" && req.url.encodedPath.contains("/send_code/") -> {
+                        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                            .body("""{"message":"success","data":{"mobile":"138******00","retry_time":60,"mobile_ticket":"tk1"}}""".toResponseBody())
+                            .build()
+                    }
+                    req.url.encodedPath == "/reading/bookapi/bookshelf/video/info/v1/" -> {
+                        observedCall.set(chain.call())
+                        cloudStarted.countDown()
+                        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+                        while (!chain.call().isCanceled() && System.nanoTime() < deadline) {
+                            try {
+                                Thread.sleep(10)
+                            } catch (_: InterruptedException) {
+                                break
+                            }
+                        }
+                        if (chain.call().isCanceled()) {
+                            throw java.io.IOException("Canceled")
+                        }
+                        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                            .body("""{"code":0,"data":{"video_shelf_info":[]}}""".toResponseBody())
+                            .build()
+                    }
+                    else -> {
+                        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                            .body("""{"code":0,"data":{"video_data":[],"subscribe_items":[],"has_more":false}}""".toResponseBody())
+                            .build()
+                    }
+                }
+            }.build()
+
+            LocalState(dir).use { local ->
+                val api = AccountApi(dir, http, local)
+                try {
+                    val sent = api.smsSend(JSONObject().put("mobile", "13800138000"))
+                    assertEquals("138******00", sent.getString("maskedMobile"))
+                    assertFalse(api.isPhoneDispatcherShutdown())
+
+                    val credsField = AccountApi::class.java.getDeclaredField("currentCredentials").apply { isAccessible = true }
+                    credsField.set(api, com.hongguotv.core.AccountCredentials("sessionid=test"))
+
+                    val parentScope = com.hongguotv.core.RequestScope()
+                    val canceller = kotlin.concurrent.thread(isDaemon = true, name = "cancel-cloud-test") {
+                        if (cloudStarted.await(3, java.util.concurrent.TimeUnit.SECONDS)) {
+                            parentScope.cancel()
+                        }
+                    }
+                    val startNs = System.nanoTime()
+                    assertThrows(java.io.InterruptedIOException::class.java) {
+                        parentScope.run { api.cloud() }
+                    }
+                    canceller.join(2000)
+                    val elapsedMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+                    assertTrue(
+                        "父级 RequestScope 取消应立即终止 cloud() 并取消底层 OkHttp 请求",
+                        observedCall.get()?.isCanceled() == true,
+                    )
+                    assertTrue("取消后 cloud() 应迅速退出，实际耗时 ${elapsedMs}ms", elapsedMs < 2000L)
+                } finally {
+                    api.close()
+                }
+                assertTrue("AccountApi.close() 必须关闭 phoneDispatcher 执行器防止 60s 孤儿 JVM 挂起", api.isPhoneDispatcherShutdown())
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun catalogBoundsCursorPropagatesParentCancelAndTvRelayDeprioritizesVirtualNics() {
+        val dir = Files.createTempDirectory("catalog-relay-p1-")
+        try {
+            val suggestStarted = java.util.concurrent.CountDownLatch(1)
+            val observedCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null)
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                val req = chain.request()
+                observedCall.set(chain.call())
+                suggestStarted.countDown()
+                val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+                while (!chain.call().isCanceled() && System.nanoTime() < deadline) {
+                    try {
+                        Thread.sleep(10)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+                if (chain.call().isCanceled()) {
+                    throw java.io.IOException("Canceled")
+                }
+                Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body("""{"suggest_list":[]}""".toResponseBody())
+                    .build()
+            }.build()
+
+            val session = PlaybackDeviceSession {
+                DeviceRegister.Registered("333", "444", cookies = mapOf("ttreq" to "anonymous-test"))
+            }
+            LocalState(dir).use { local ->
+                AccountApi(dir, http, local).use { account ->
+                    val catalog = CatalogApi(ContentRepository(http = http, playbackSession = session), local, account, session)
+
+                    // 1. 弹幕分页 cursor 长度与控制字符边界校验
+                    val tooLong = assertThrows(HttpFailure::class.java) {
+                        catalog.danmaku(mapOf("seriesId" to "123456", "episodeId" to "234567", "cursor" to "a".repeat(4097)))
+                    }
+                    assertEquals(400, tooLong.status)
+                    val badControl = assertThrows(HttpFailure::class.java) {
+                        catalog.danmaku(mapOf("seriesId" to "123456", "episodeId" to "234567", "cursor" to "abc\r\nxyz"))
+                    }
+                    assertEquals(400, badControl.status)
+
+                    // 2. latest() 继承父级 RequestScope 取消信号且不吞掉参数校验异常（validateId 抛 IllegalArgumentException）
+                    val badArg = assertThrows(IllegalArgumentException::class.java) {
+                        catalog.detail(mapOf("seriesId" to "invalid!id"))
+                    }
+                    assertEquals("标识无效", badArg.message)
+                    assertEquals(400, bridgeFailure(badArg).status)
+
+                    val parentScope = com.hongguotv.core.RequestScope()
+                    val canceller = kotlin.concurrent.thread(isDaemon = true, name = "cancel-catalog-test") {
+                        if (suggestStarted.await(3, java.util.concurrent.TimeUnit.SECONDS)) {
+                            parentScope.cancel()
+                        }
+                    }
+                    val startNs = System.nanoTime()
+                    assertThrows(java.io.IOException::class.java) {
+                        parentScope.run { catalog.suggest(mapOf("keyword" to "短剧")) }
+                    }
+                    canceller.join(2000)
+                    val elapsedMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+                    assertTrue(
+                        "CatalogApi.latest() 必须响应父级 RequestScope 取消并中止底层 OkHttp 调用",
+                        observedCall.get()?.isCanceled() == true,
+                    )
+                    assertTrue("取消后 suggest() 应迅速退出，实际耗时 ${elapsedMs}ms", elapsedMs < 2000L)
+                }
+            }
+
+            // 3. TvRelayServer.rankLanHosts 将物理 Wi-Fi/以太网置前，WSL/Hyper-V/Docker 与 172.17-31.* 网桥降权后置
+            val ranked = TvRelayServer.rankLanHosts(
+                listOf(
+                    TvRelayServer.LanCandidate("172.24.16.1", "eth4", "vEthernet (WSL (Hyper-V firewall))"),
+                    TvRelayServer.LanCandidate("172.17.0.1", "docker0", "DockerNAT"),
+                    TvRelayServer.LanCandidate("172.20.0.1", "eth5", "Generic Bridge"),
+                    TvRelayServer.LanCandidate("10.0.0.5", "eth0", "Realtek PCIe GbE Family Controller"),
+                    TvRelayServer.LanCandidate("192.168.1.88", "wlan0", "Intel(R) Wi-Fi 6E AX211 160MHz"),
+                ),
+            )
+            assertEquals(
+                listOf("192.168.1.88", "10.0.0.5", "172.20.0.1", "172.24.16.1", "172.17.0.1"),
+                ranked,
+            )
         } finally {
             dir.toFile().deleteRecursively()
         }

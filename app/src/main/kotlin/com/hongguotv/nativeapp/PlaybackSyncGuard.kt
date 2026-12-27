@@ -6,7 +6,7 @@ internal class PlaybackSyncGuard(
     private val resyncThresholdUs: Long = 150_000,
     private val minFrames: Int = 120,
     private val cooldownMs: Long = 30_000,
-    private val now: () -> Long = System::currentTimeMillis,
+    private val now: () -> Long = android.os.SystemClock::elapsedRealtime,
 ) {
     data class Window(val averageUs: Long, val resync: Boolean)
 

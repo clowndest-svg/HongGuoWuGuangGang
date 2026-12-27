@@ -460,6 +460,7 @@ internal class Media3TrialPlayback(
 ) : TrialPlayback {
     private var currentIndex = 0
     private var preloading = false
+    private val constrained = PlaybackSafetyPolicy.from(context).constrained
     @Volatile private var activeMode = videoDecoderMode()
     private val diagnostics = PlaybackDiagnostics("feed")
     private val preloadBuilder =
@@ -482,7 +483,7 @@ internal class Media3TrialPlayback(
                         }
                 },
             )
-            .setRenderersFactory(playbackRenderers(context, diagnostics, constrained = limitedPreloading) {
+            .setRenderersFactory(playbackRenderers(context, diagnostics, constrained = constrained) {
                 activeMode
             })
             .setLoadControl(
@@ -500,12 +501,15 @@ internal class Media3TrialPlayback(
                     .build()
             )
     private val preloadManager = preloadBuilder.build()
-    private val player = preloadBuilder.buildExoPlayer().also {
-        if (!limitedPreloading) it.setForegroundMode(true)
-        it.addAnalyticsListener(diagnostics)
-    }
+    private var rendererSoftwareMode = activeMode == VideoDecoderMode.SOFTWARE_ONLY
+    private var player: ExoPlayer = buildConfiguredPlayer()
+    private data class ItemMeta(
+        val video: RemoteVideo,
+        val softwareOnly: Boolean,
+    )
     // null 只登记选择身份，不能交给 Media3 预加载。select 处理该项时由 play 明确通知 ERROR。
     private val items = linkedMapOf<String, MediaItem?>()
+    private val itemMeta = mutableMapOf<String, ItemMeta>()
     private val surface =
         (if (compatTextureRender) {
             android.view.LayoutInflater.from(context).inflate(R.layout.video_player, null, false) as FrameModePlayerView
@@ -519,6 +523,52 @@ internal class Media3TrialPlayback(
             setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
             this.player = this@Media3TrialPlayback.player
         }
+
+    private fun buildConfiguredPlayer(): ExoPlayer =
+        preloadBuilder.buildExoPlayer().also { next ->
+            if (!limitedPreloading) next.setForegroundMode(true)
+            next.addAnalyticsListener(diagnostics)
+            next.pauseAtEndOfMediaItems = true
+            next.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                true,
+            )
+            next.setHandleAudioBecomingNoisy(true)
+            next.addAnalyticsListener(
+                PlaybackAudioRecovery(
+                    next,
+                    enabled = android.os.Build.VERSION.SDK_INT <= 22,
+                    minGapMs = 150L,
+                ) {
+                    activeId != null && player === next && next.currentMediaItem?.mediaId == activeId
+                },
+            )
+            next.addAnalyticsListener(
+                SoftwareVideoFallback(next, diagnostics) {
+                    if (activeId != null && player === next && next.currentMediaItem?.mediaId == activeId) {
+                        onSoftwareOverload?.invoke()
+                    }
+                },
+            )
+        }
+
+    private fun ensurePlayerForMode(mode: VideoDecoderMode) {
+        val wantSoftware = mode == VideoDecoderMode.SOFTWARE_ONLY
+        if (wantSoftware == rendererSoftwareMode) return
+        val previous = player
+        listener?.let(previous::removeListener)
+        listener = null
+        surface.player = null
+        runCatching { previous.release() }.onFailure {
+            android.util.Log.w("HongguoTV", "Feed player rebuild release failed", it)
+        }
+        rendererSoftwareMode = wantSoftware
+        player = buildConfiguredPlayer()
+        surface.player = player
+    }
 
     override fun setFrameMode(mode: VideoFrameMode) {
         surface.applyFrameMode(mode)
@@ -566,28 +616,6 @@ internal class Media3TrialPlayback(
         return firstFrame
     }
 
-    init {
-        player.pauseAtEndOfMediaItems = true
-        player.setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                .build(),
-            true,
-        )
-        player.setHandleAudioBecomingNoisy(true)
-        player.addAnalyticsListener(PlaybackAudioRecovery(
-            player,
-            enabled = android.os.Build.VERSION.SDK_INT <= 29 || PlaybackSafetyPolicy.from(context).constrained,
-            minGapMs = if (android.os.Build.VERSION.SDK_INT <= 22) 150L else 220L,
-        ) {
-            activeId != null && player.currentMediaItem?.mediaId == activeId
-        })
-        player.addAnalyticsListener(SoftwareVideoFallback(player, diagnostics) {
-            if (activeId != null && player.currentMediaItem?.mediaId == activeId) onSoftwareOverload?.invoke()
-        })
-    }
-
     private fun observeClip() {
         val observer = object : Player.Listener {
             private fun active() =
@@ -596,6 +624,7 @@ internal class Media3TrialPlayback(
             override fun onPlaybackStateChanged(value: Int) {
                 if (!active()) return
                 when (value) {
+                    Player.STATE_IDLE -> Unit
                     Player.STATE_BUFFERING -> status?.invoke(TrialStatus.BUFFERING)
                     Player.STATE_READY -> {
                         if (!player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
@@ -644,10 +673,13 @@ internal class Media3TrialPlayback(
 
     private fun key(clip: TrialClip) = clip.detail.series.id + ":" + clip.episodeId
 
-    private fun source(clip: TrialClip) =
+    private fun modeFor(clip: TrialClip): VideoDecoderMode =
+        decoderRecovery.mode(clip.episodeId, videoDecoderMode())
+
+    private fun source(clip: TrialClip, softwareOnly: Boolean) =
         playbackSourceFactory(
             { verifiedVideoSource(clip.video, clip.verified) },
-            softwareOnly = activeMode == VideoDecoderMode.SOFTWARE_ONLY,
+            softwareOnly = softwareOnly,
         )
             .createMediaSource(
                 MediaItem.Builder()
@@ -664,12 +696,37 @@ internal class Media3TrialPlayback(
         preloadManager.invalidate()
     }
 
-    private fun register(clip: TrialClip, index: Int): MediaItem {
+    private fun evictEntry(id: String, existingItem: MediaItem) {
+        if (activeId == id || player.currentMediaItem?.mediaId == id) {
+            activeId = null
+            player.stop()
+            player.clearMediaItems()
+        }
+        items.remove(id)
+        itemMeta.remove(id)
+        preloadManager.remove(existingItem)
+    }
+
+    private fun register(clip: TrialClip, index: Int, softwareOnly: Boolean): MediaItem {
         val id = key(clip)
-        items[id]?.let { return it }
-        val source = source(clip)
+        val existingItem = items[id]
+        val existingMeta = itemMeta[id]
+        if (
+            existingItem != null &&
+                existingMeta != null &&
+                existingMeta.video === clip.video &&
+                existingMeta.softwareOnly == softwareOnly
+        ) {
+            return existingItem
+        }
+        if (existingItem != null) {
+            evictEntry(id, existingItem)
+        }
+        val source = source(clip, softwareOnly)
         preloadManager.add(source, index)
-        return source.mediaItem.also { items[id] = it }
+        items[id] = source.mediaItem
+        itemMeta[id] = ItemMeta(clip.video, softwareOnly)
+        return source.mediaItem
     }
 
     private fun TrialClip.verifiedFor(mode: VideoDecoderMode) =
@@ -680,15 +737,18 @@ internal class Media3TrialPlayback(
         listener = null
         firstFrame = false
         baseline = null
-        activeMode = decoderRecovery.mode(clip.episodeId, videoDecoderMode())
-        if (!clip.verifiedFor(activeMode)) {
+        val mode = modeFor(clip)
+        if (!clip.verifiedFor(mode)) {
             activeId = null
             player.stop()
+            player.clearMediaItems()
             status?.invoke(TrialStatus.ERROR)
             return
         }
+        activeMode = mode
+        ensurePlayerForMode(mode)
         surface.setKeepContentOnPlayerReset(true)
-        val item = register(clip, currentIndex)
+        val item = register(clip, currentIndex, mode == VideoDecoderMode.SOFTWARE_ONLY)
         activeId = key(clip)
         startedAt = android.os.SystemClock.elapsedRealtime()
         player.setMediaSource(
@@ -701,7 +761,7 @@ internal class Media3TrialPlayback(
         player.setPlaybackSpeed(speed)
         if (
             kotlin.math.abs(prevSpeed - speed) > 0.01f &&
-            (android.os.Build.VERSION.SDK_INT <= 29 || limitedPreloading) &&
+            android.os.Build.VERSION.SDK_INT <= 22 &&
             player.playbackState == Player.STATE_READY &&
             player.currentPosition > 500L &&
             player.totalBufferedDuration >= 800L
@@ -714,28 +774,54 @@ internal class Media3TrialPlayback(
     override fun load(clip: TrialClip, position: Long, autoplay: Boolean) =
         play(clip, position, autoplay)
 
-    override fun trySoftwareFallback(clip: TrialClip, error: PlaybackException): Boolean =
-        activeId == key(clip) && decoderRecovery.trySoftware(clip.episodeId, videoDecoderMode(), error,
-            diagnostics.lastVideoDecoder, clip.verified?.softwareAvailable == true)
+    override fun trySoftwareFallback(clip: TrialClip, error: PlaybackException): Boolean {
+        if (activeId != key(clip)) return false
+        val shortEdge = clip.track?.let { minOf(it.width, it.height) } ?: 0
+        val highResBlocked = shortEdge > 720 && !constrained
+        return decoderRecovery.trySoftware(
+            clip.episodeId,
+            videoDecoderMode(),
+            error,
+            diagnostics.lastVideoDecoder,
+            clip.verified?.softwareAvailable == true,
+            highResSoftwareFallbackDisabled = highResBlocked,
+        )
+    }
 
     override fun queue(clip: TrialClip, index: Int) {
-        if (!clip.verifiedFor(decoderRecovery.mode(clip.episodeId, videoDecoderMode()))) {
-            val id = key(clip)
-            if (id !in items) items[id] = null
+        val id = key(clip)
+        val mode = modeFor(clip)
+        if (!clip.verifiedFor(mode)) {
+            if (id != activeId) {
+                itemMeta.remove(id)
+                items.remove(id)?.let { preloadManager.remove(it) }
+                items[id] = null
+            }
             return
         }
-        register(clip, index)
+        if (id == activeId) return
+        register(clip, index, mode == VideoDecoderMode.SOFTWARE_ONLY)
         preloadManager.invalidate()
     }
 
     override fun remove(seriesId: String) {
-        val id = items.keys.firstOrNull { it.startsWith("$seriesId:") } ?: return
-        if (id != activeId) items.remove(id)?.let { preloadManager.remove(it) }
+        val prefix = "$seriesId:"
+        val inactive = items.keys.filter { it.startsWith(prefix) && it != activeId }
+        for (id in inactive) {
+            itemMeta.remove(id)
+            items.remove(id)?.let { preloadManager.remove(it) }
+        }
     }
 
     override fun removeClip(clip: TrialClip) {
         val id = key(clip)
-        if (id != activeId) items.remove(id)?.let { preloadManager.remove(it) }
+        if (id != activeId) {
+            val meta = itemMeta[id]
+            if (meta == null || meta.video === clip.video) {
+                itemMeta.remove(id)
+                items.remove(id)?.let { preloadManager.remove(it) }
+            }
+        }
     }
 
     // 返回值仅表示已处理选择，播放结果通过 status 通知，防止上层对拒绝的片源重复 load。
@@ -775,6 +861,7 @@ internal class Media3TrialPlayback(
         player.clearMediaItems()
         preloadManager.reset()
         items.clear()
+        itemMeta.clear()
     }
 
     override fun release() {
@@ -795,5 +882,6 @@ internal class Media3TrialPlayback(
             android.util.Log.w("HongguoTV", "Feed playback release slow elapsedMs=$elapsedMs")
         }
         items.clear()
+        itemMeta.clear()
     }
 }

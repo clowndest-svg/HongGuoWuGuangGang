@@ -242,32 +242,83 @@ export class LatestRequest {
 
 class BridgeClient {
   private pending = new Map<string, LatestRequest>();
+  private cachedConfig: { baseUrl: string; token: string } | null = null;
 
   cancel(path: string) { this.pending.get(path)?.cancel(); }
 
-  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+  setBridgeConfig(cfg: { baseUrl: string; token: string } | null) {
+    if (cfg && /^http:\/\/127\.0\.0\.1:\d+$/.test(cfg.baseUrl)) {
+      this.cachedConfig = { baseUrl: cfg.baseUrl, token: cfg.token };
+    } else {
+      this.cachedConfig = null;
+    }
+  }
+
+  getCachedBridgeConfig(): { baseUrl: string; token: string } | null {
+    if (this.cachedConfig) return this.cachedConfig;
+    if (typeof window !== 'undefined' && !window.hongguoDesktop) {
+      const params = new URLSearchParams(window.location.search);
+      const baseUrl = params.get('bridge') ?? 'http://127.0.0.1:46520';
+      if (/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl)) {
+        return { baseUrl, token: params.get('token') ?? '' };
+      }
+    }
+    return null;
+  }
+
+  private async request<T>(path: string, init?: RequestInit, slotKey?: string): Promise<T> {
     const route = path.split('?')[0];
     const replace = ['/api/feed', '/api/search', '/api/suggest', '/api/discovery', '/api/ranking',
       '/api/detail', '/api/related', '/api/danmaku', '/api/comments', '/api/account/qr/poll'].includes(route);
-    const slot = this.pending.get(route) ?? new LatestRequest();
-    if (replace) this.pending.set(route, slot);
+    const key = slotKey || route;
+    const slot = this.pending.get(key) ?? new LatestRequest();
+    if (replace || slotKey) this.pending.set(key, slot);
     const signal = slot.begin();
-    // 每次取得当前端点，避免重启后向旧端口发送密钥。
+    // 每次取得当前端点，避免重启后向旧端口发送密钥，同时刷新同步缓存供 beforeunload keepalive 使用。
     const params = new URLSearchParams(window.location.search);
     const { baseUrl, token } = window.hongguoDesktop ? await window.hongguoDesktop.getBridgeConfig() :
       { baseUrl: params.get('bridge') ?? 'http://127.0.0.1:46520', token: params.get('token') ?? '' };
     signal.throwIfAborted();
     if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl)) throw new Error('非法本地服务地址');
+    this.cachedConfig = { baseUrl, token };
     const headers = new Headers(init?.headers);
     headers.set('X-Bridge-Token', token);
     if (init?.body) headers.set('Content-Type', 'application/json; charset=utf-8');
     const timeout = route === '/api/play/status' ? 5000 : route === '/api/account/cloud' ? 90000 : 45000;
     const resp = await fetch(baseUrl + path, { ...init, headers, redirect: 'error',
       signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]) });
-    const data = await resp.json();
+    let data: unknown;
+    try {
+      data = await resp.json();
+    } catch {
+      signal.throwIfAborted();
+      if (!resp.ok) {
+        throw new BridgeError({
+          error: `本地服务返回异常响应 HTTP ${resp.status}`,
+          code: `HTTP_${resp.status}`,
+          retryable: resp.status >= 500,
+        });
+      }
+      throw new Error(`本地服务响应解析失败 (HTTP ${resp.status})`);
+    }
     signal.throwIfAborted();
-    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('本地服务响应格式异常');
-    if (!resp.ok) throw new BridgeError({ ...data, error: data.error || '请求失败 HTTP ' + resp.status });
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      if (!resp.ok) {
+        throw new BridgeError({
+          error: `本地服务返回异常响应 HTTP ${resp.status}`,
+          code: `HTTP_${resp.status}`,
+          retryable: resp.status >= 500,
+        });
+      }
+      throw new Error('本地服务响应格式异常');
+    }
+    if (!resp.ok) {
+      const record = data as Record<string, unknown>;
+      throw new BridgeError({
+        ...(record as Partial<BridgeFailure>),
+        error: typeof record.error === 'string' && record.error ? record.error : '请求失败 HTTP ' + resp.status,
+      });
+    }
     return data as T;
   }
 
@@ -283,9 +334,11 @@ class BridgeClient {
     }>('/api/health');
   }
 
-  getFeed(source: 'recommend' | 'real-drama' | 'comic-drama', reset = false) {
+  getFeed(source: 'recommend' | 'real-drama' | 'comic-drama', reset = false, scope?: string) {
     return this.request<{ items: SeriesItem[]; hasMore: boolean }>(
       `/api/feed?source=${encodeURIComponent(source)}&reset=${reset ? 1 : 0}`,
+      undefined,
+      scope ? `${scope}:/api/feed` : undefined,
     );
   }
 
@@ -311,13 +364,17 @@ class BridgeClient {
     return this.request<{ items: string[] }>(`/api/suggest?keyword=${encodeURIComponent(keyword)}`);
   }
 
-  getRanking(board: 'ALL' | 'REAL' | 'COMIC' | 'AI', fresh = false) {
+  getRanking(board: 'ALL' | 'REAL' | 'COMIC' | 'AI', fresh = false, scope?: string) {
     return this.request<{
       board: string;
       items: SeriesItem[];
       topics: string[];
       positions: Record<string, { rank: number | null; heat: string; metrics: string }>;
-    }>(`/api/ranking?board=${board}&fresh=${fresh ? 1 : 0}`);
+    }>(
+      `/api/ranking?board=${board}&fresh=${fresh ? 1 : 0}`,
+      undefined,
+      scope ? `${scope}:/api/ranking` : undefined,
+    );
   }
 
   getDetail(seriesId: string, fresh = false) {
@@ -478,6 +535,34 @@ class BridgeClient {
       method: 'POST',
       body: JSON.stringify({ series, episodeId, episodeIndex, positionMs, durationMs, episodeCount }),
     });
+  }
+
+  /** 使用同步缓存的端口与令牌发起 keepalive 进度上报，供 beforeunload 无阻塞落盘。 */
+  uploadProgressKeepalive(
+    series: SeriesItem,
+    episodeId: string,
+    episodeIndex: number,
+    positionMs: number,
+    durationMs: number,
+    episodeCount: number,
+  ): boolean {
+    const cfg = this.getCachedBridgeConfig();
+    if (!cfg || !/^http:\/\/127\.0\.0\.1:\d+$/.test(cfg.baseUrl)) return false;
+    try {
+      const headers = new Headers();
+      headers.set('X-Bridge-Token', cfg.token);
+      headers.set('Content-Type', 'application/json; charset=utf-8');
+      void fetch(cfg.baseUrl + '/api/account/progress', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ series, episodeId, episodeIndex, positionMs, durationMs, episodeCount }),
+        keepalive: true,
+        redirect: 'error',
+      }).catch(() => undefined);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   getExtrasState() {

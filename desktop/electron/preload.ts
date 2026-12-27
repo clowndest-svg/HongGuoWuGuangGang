@@ -28,6 +28,11 @@ if (process.isMainFrame) contextBridge.exposeInMainWorld('hongguoDesktop', {
   windowMinimize: () => ipcRenderer.send('win:minimize'),
   windowToggleMaximize: () => ipcRenderer.send('win:maximize'),
   windowClose: () => ipcRenderer.send('win:close'),
+  onWindowHidden: (listener: () => void) => {
+    const handler = () => listener();
+    ipcRenderer.on('win:hidden', handler);
+    return () => ipcRenderer.removeListener('win:hidden', handler);
+  },
   toggleAlwaysOnTop: (): Promise<boolean> => ipcRenderer.invoke('win:always-on-top'),
   checkUpdate: (manual: boolean) => ipcRenderer.send('updater:check', manual),
   installUpdate: () => ipcRenderer.send('updater:install'),

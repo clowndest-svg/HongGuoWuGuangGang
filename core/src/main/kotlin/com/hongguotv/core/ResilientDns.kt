@@ -6,11 +6,18 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.URLEncoder
 import java.net.UnknownHostException
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONException
 import org.json.JSONObject
 
 /**
@@ -25,20 +32,31 @@ class ResilientDns(
 ) : Dns {
     private data class CacheEntry(val addresses: List<InetAddress>, val expiresAtMs: Long)
     private data class DohResult(val status: Int, val addresses: List<InetAddress>, val minTtlSec: Long)
+    private class InFlight {
+        val done = CountDownLatch(1)
+        @Volatile var addresses: List<InetAddress>? = null
+        @Volatile var errors: List<Throwable> = emptyList()
+    }
 
     private val cache = ConcurrentHashMap<String, CacheEntry>()
+    private val inFlight = ConcurrentHashMap<String, InFlight>()
 
     override fun lookup(hostname: String): List<InetAddress> {
+        val normalized = hostname.trim().trimEnd('.').lowercase(Locale.ROOT)
+        val publicDomain = isPublicDomain(normalized)
         val primaryFailure = try {
             val resolved = systemDns.lookup(hostname)
-            if (resolved.isNotEmpty()) return resolved
-            UnknownHostException(hostname)
+            if (resolved.isNotEmpty()) {
+                if (!publicDomain || !isPoisonedSystemResult(resolved)) return resolved
+                UnknownHostException("System DNS returned loopback/unspecified address for $hostname")
+            } else {
+                UnknownHostException(hostname)
+            }
         } catch (e: UnknownHostException) {
             e
         }
 
-        val normalized = hostname.trim().trimEnd('.').lowercase()
-        if (!isPublicDomain(normalized)) throw primaryFailure
+        if (!publicDomain) throw primaryFailure
 
         val now = clockMs()
         cache[normalized]?.let { entry ->
@@ -46,36 +64,69 @@ class ResilientDns(
             cache.remove(normalized, entry)
         }
 
-        val fallbackErrors = mutableListOf<Throwable>()
-        for (endpoint in endpoints) {
-            if (Thread.currentThread().isInterrupted) break
+        val mine = InFlight()
+        val existing = inFlight.putIfAbsent(normalized, mine)
+        if (existing != null) {
             try {
-                val ipv4 = queryEndpoint(endpoint, normalized, TYPE_A)
-                val resolved = if (ipv4 != null && ipv4.addresses.isNotEmpty()) {
-                    ipv4
-                } else if (ipv4 != null && ipv4.status == 0) {
-                    queryEndpoint(endpoint, normalized, TYPE_AAAA)
-                } else {
-                    null
-                }
-                if (resolved != null && resolved.addresses.isNotEmpty()) {
-                    cacheResolved(normalized, resolved.addresses, resolved.minTtlSec, now)
-                    return resolved.addresses
-                }
-            } catch (e: Exception) {
-                if (Thread.currentThread().isInterrupted) break
-                fallbackErrors += e
+                existing.done.await()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw primaryFailure
             }
+            existing.addresses?.let { return it }
+            for (error in existing.errors) primaryFailure.addSuppressed(error)
+            throw primaryFailure
         }
 
-        for (error in fallbackErrors) primaryFailure.addSuppressed(error)
-        throw primaryFailure
+        try {
+            val recheckNow = clockMs()
+            cache[normalized]?.let { entry ->
+                if (recheckNow < entry.expiresAtMs) {
+                    mine.addresses = entry.addresses
+                    return entry.addresses
+                }
+                cache.remove(normalized, entry)
+            }
+
+            val fallbackErrors = mutableListOf<Throwable>()
+            for (endpoint in endpoints) {
+                if (Thread.currentThread().isInterrupted) break
+                try {
+                    val ipv4 = queryEndpoint(endpoint, normalized, TYPE_A)
+                    val resolved = if (ipv4 != null && ipv4.addresses.isNotEmpty()) {
+                        ipv4
+                    } else if (ipv4 != null && ipv4.status == 0) {
+                        queryEndpoint(endpoint, normalized, TYPE_AAAA)
+                    } else {
+                        null
+                    }
+                    if (resolved != null && resolved.addresses.isNotEmpty()) {
+                        cacheResolved(normalized, resolved.addresses, resolved.minTtlSec, clockMs())
+                        mine.addresses = resolved.addresses
+                        return resolved.addresses
+                    }
+                } catch (e: Exception) {
+                    if (Thread.currentThread().isInterrupted) break
+                    fallbackErrors += e
+                }
+            }
+
+            mine.errors = fallbackErrors
+            for (error in fallbackErrors) primaryFailure.addSuppressed(error)
+            throw primaryFailure
+        } finally {
+            inFlight.remove(normalized, mine)
+            mine.done.countDown()
+        }
     }
 
     private fun cacheResolved(host: String, addresses: List<InetAddress>, minTtlSec: Long, nowMs: Long) {
         val ttlMs = minTtlSec.coerceIn(30L, 300L) * 1000L
         if (cache.size >= MAX_CACHE_ENTRIES) {
-            cache.entries.removeIf { nowMs >= it.value.expiresAtMs }
+            val iterator = cache.entries.iterator()
+            while (iterator.hasNext()) {
+                if (nowMs >= iterator.next().value.expiresAtMs) iterator.remove()
+            }
             if (cache.size >= MAX_CACHE_ENTRIES) cache.keys.firstOrNull()?.let { cache.remove(it) }
         }
         cache[host] = CacheEntry(addresses, nowMs + ttlMs)
@@ -91,7 +142,11 @@ class ResilientDns(
         dohHttp.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IOException("DoH HTTP ${resp.code}")
             val body = resp.body?.byteStream()?.use { readBoundedUtf8(it, MAX_RESPONSE_BYTES) } ?: return null
-            val json = JSONObject(body)
+            val json = try {
+                JSONObject(body)
+            } catch (e: JSONException) {
+                throw IOException("DoH response is not valid JSON", e)
+            }
             val status = json.optInt("Status", -1)
             if (status != 0) return DohResult(status, emptyList(), 60L)
             val answers = json.optJSONArray("Answer") ?: return DohResult(0, emptyList(), 60L)
@@ -103,7 +158,7 @@ class ResilientDns(
                 val data = ans.optString("data").trim()
                 val raw = when (recordType) {
                     TYPE_A -> parseIpv4Bytes(data)
-                    TYPE_AAAA -> parseIpv6Bytes(data)
+                    TYPE_AAAA -> parseIpv6Bytes(data)?.takeIf(::isPublicIpv6)
                     else -> null
                 } ?: continue
                 val addr = runCatching { InetAddress.getByAddress(host, raw) }.getOrNull() ?: continue
@@ -130,14 +185,31 @@ class ResilientDns(
 
         val shared: ResilientDns by lazy { ResilientDns() }
 
-        private fun defaultDohClient(): OkHttpClient = OkHttpClient.Builder()
-            .dns(Dns.SYSTEM)
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(3, TimeUnit.SECONDS)
-            .callTimeout(4, TimeUnit.SECONDS)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .build()
+        private val dohThreadId = AtomicInteger(0)
+
+        private fun defaultDohClient(): OkHttpClient {
+            val executor = ThreadPoolExecutor(
+                0,
+                Integer.MAX_VALUE,
+                60L,
+                TimeUnit.SECONDS,
+                SynchronousQueue(),
+            ) { runnable ->
+                Thread(runnable, "hg-doh-${dohThreadId.incrementAndGet()}").apply { isDaemon = true }
+            }
+            return OkHttpClient.Builder()
+                .dispatcher(Dispatcher(executor))
+                .dns(Dns.SYSTEM)
+                .connectTimeout(3, TimeUnit.SECONDS)
+                .readTimeout(3, TimeUnit.SECONDS)
+                .callTimeout(4, TimeUnit.SECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+        }
+
+        internal fun isPoisonedSystemResult(addresses: List<InetAddress>): Boolean =
+            addresses.isNotEmpty() && addresses.all { it.isAnyLocalAddress || it.isLoopbackAddress }
 
         private val LOCAL_SUFFIXES = listOf(
             ".local", ".lan", ".internal", ".arpa", ".home",
@@ -262,12 +334,29 @@ class ResilientDns(
             }
         }
 
-        private fun isPublicIpv6(bytes: ByteArray): Boolean {
+        internal fun isPublicIpv6(bytes: ByteArray): Boolean {
+            if (bytes.size != 16) return false
             val b0 = bytes[0].toInt() and 0xFF
-            if ((b0 and 0xFE) == 0xFC) return false // fc00::/7 unique local
-            val isV4Mapped = (0 until 10).all { bytes[it] == 0.toByte() } &&
-                bytes[10] == 0xFF.toByte() && bytes[11] == 0xFF.toByte()
-            if (isV4Mapped) return isPublicIpv4(bytes.copyOfRange(12, 16))
+            val b1 = bytes[1].toInt() and 0xFF
+            val b2 = bytes[2].toInt() and 0xFF
+            val b3 = bytes[3].toInt() and 0xFF
+            val b4 = bytes[4].toInt() and 0xFF
+            val b5 = bytes[5].toInt() and 0xFF
+            // Strict Global Unicast allowlist (2000::/3); automatically rejects ::/96, ::ffff:0:0/96,
+            // 64:ff9b::/96, 64:ff9b:1::/48, 100::/64, fc00::/7, fe80::/10, ff00::/8, etc.
+            if ((b0 and 0xE0) != 0x20) return false
+            // 2002::/16 (6to4)
+            if (b0 == 0x20 && b1 == 0x02) return false
+            if (b0 == 0x20 && b1 == 0x01) {
+                // 2001::/32 (Teredo)
+                if (b2 == 0x00 && b3 == 0x00) return false
+                // 2001:2::/48 (Benchmarking)
+                if (b2 == 0x00 && b3 == 0x02 && b4 == 0x00 && b5 == 0x00) return false
+                // 2001:10::/28 (ORCHID) and 2001:20::/28 (ORCHIDv2)
+                if (b2 == 0x00 && ((b3 and 0xF0) == 0x10 || (b3 and 0xF0) == 0x20)) return false
+                // 2001:db8::/32 (Documentation)
+                if (b2 == 0x0D && b3 == 0xB8) return false
+            }
             return true
         }
 

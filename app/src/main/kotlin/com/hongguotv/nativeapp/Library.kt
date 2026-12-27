@@ -181,7 +181,7 @@ class Library(context: Context) {
                 }
                 // Only remove legacy cache after the separate cache has been committed.
                 if (oldKeys.isNotEmpty() && migration.commit()) {
-                    prefs.edit().also { edit -> oldKeys.forEach(edit::remove) }.commit()
+                    prefs.edit().also { edit -> oldKeys.forEach(edit::remove) }.apply()
                 }
                 Triple(loaded to ViewingPreferences.decode(values), cached, stamps)
             }

@@ -29,7 +29,7 @@ internal class RelatedWorksView(
         TextView(context).apply {
             text = value
             textSize = size
-            setTextColor(Color.WHITE)
+            setTextColor(TvStyle.text)
             includeFontPadding = false
         }
 
@@ -67,7 +67,7 @@ internal class RelatedWorksView(
         if (status.isNotBlank())
             addView(
                 label(status, 13f).apply {
-                    setTextColor(Color.LTGRAY)
+                    setTextColor(TvStyle.muted)
                     setPadding(0, dp(8), 0, dp(8))
                 }
             )
@@ -234,13 +234,19 @@ internal class RelatedWorksView(
     private fun applyReserveStatus(view: TextView, work: RelatedWork, fallbackOnline: String = "已上线 · 查看剧集") {
         if (!work.upcoming) {
             view.text = fallbackOnline
-            view.setTextColor(Color.WHITE)
+            view.setTextColor(TvStyle.muted)
             return
         }
         val state = reserveLabel(work)
-        val locked = state == "已预约" || state == "已提交" || state == "预约中…"
+        val locked = state == "已预约" || state == "✓ 已预约" || state == "已提交" || state == "预约中…"
         view.text = state
-        view.setTextColor(if (locked) 0xFF6EE7B7.toInt() else 0xFFFCA5A5.toInt())
+        val lightSurface = TvStyle.isLightSurface
+        view.setTextColor(
+            when {
+                locked -> if (lightSurface) Color.parseColor("#166534") else Color.parseColor("#6EE7B7")
+                else -> if (lightSurface) TvStyle.accent else Color.parseColor("#FCA5A5")
+            }
+        )
     }
 
     fun refreshLabels() {

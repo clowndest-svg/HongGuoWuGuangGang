@@ -15,23 +15,40 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [21, 23, 26])
+@Config(sdk = [21, 23, 26, 33])
 class UpdateInstallSessionTest {
     @Test
-    fun sessionSubmissionDoesNotRequireAnExternalInstallerActivity() {
+    fun sessionSubmissionUsesNonExportedBroadcastReceiverAndAbandonsOrphans() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
         try {
+            val installer = activity.packageManager.packageInstaller
+            val orphanId = installer.createSession(
+                PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+            )
+            assertNotNull(installer.getSessionInfo(orphanId))
+
             val file = File(activity.cacheDir, "session-test.apk").apply { writeText("安装会话测试") }
             val id = UpdateInstallSession.submit(activity, file)
-            val installer = activity.packageManager.packageInstaller
+            assertNull("Orphaned previous session must be abandoned", installer.getSessionInfo(orphanId))
             assertNotNull(installer.getSessionInfo(id))
             assertEquals(id, activity.getSharedPreferences("update_install_session", 0).getInt("active", -1))
-            val pending = PendingIntent.getActivity(activity, id,
-                Intent(activity, UpdateInstallResultActivity::class.java), PendingIntent.FLAG_NO_CREATE)
+
+            val pending = PendingIntent.getBroadcast(
+                activity,
+                id,
+                Intent(activity, UpdateInstallResultReceiver::class.java),
+                PendingIntent.FLAG_NO_CREATE,
+            )
             assertNotNull(pending)
             assertFalse(shadowOf(pending).isImmutable)
-            assertEquals(UpdateInstallResultActivity::class.java.name, shadowOf(pending).savedIntent.component!!.className)
+            assertEquals(UpdateInstallResultReceiver::class.java.name, shadowOf(pending).savedIntent.component!!.className)
+            assertFalse(
+                activity.packageManager.getReceiverInfo(
+                    android.content.ComponentName(activity, UpdateInstallResultReceiver::class.java),
+                    0,
+                ).exported
+            )
         } finally {
             controller.pause().stop().destroy()
         }
@@ -50,6 +67,70 @@ class UpdateInstallSessionTest {
         } finally {
             controller.pause().stop().destroy()
         }
+    }
+
+    @Test
+    fun interruptedThreadAbortsApkCopyAndAbandonsSession() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        try {
+            val file = File(activity.cacheDir, "interrupted-test.apk").apply { writeBytes(ByteArray(64 * 1024) { 1 }) }
+            Thread.currentThread().interrupt()
+            try {
+                assertThrows(java.io.InterruptedIOException::class.java) {
+                    UpdateInstallSession.submit(activity, file)
+                }
+            } finally {
+                Thread.interrupted()
+            }
+            assertTrue(activity.packageManager.packageInstaller.mySessions.isEmpty())
+            assertEquals(-1, activity.getSharedPreferences("update_install_session", 0).getInt("active", -1))
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun broadcastReceiverHandlesConfirmationAndTerminalResultForBalCompatibility() {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val preferences = app.getSharedPreferences("update_install_session", 0)
+        preferences.edit().putInt("active", 11).remove("result_text").commit()
+        val receiver = UpdateInstallResultReceiver()
+
+        // Untracked session ID is ignored.
+        receiver.onReceive(
+            app,
+            Intent(app, UpdateInstallResultReceiver::class.java)
+                .putExtra(PackageInstaller.EXTRA_SESSION_ID, 99)
+                .putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_PENDING_USER_ACTION)
+                .putExtra(Intent.EXTRA_INTENT, Intent("test.UNTRACKED_CONFIRM")),
+        )
+        assertNull(shadowOf(app).nextStartedActivity)
+
+        // Tracked PENDING_USER_ACTION launches confirmation with NEW_TASK flag.
+        receiver.onReceive(
+            app,
+            Intent(app, UpdateInstallResultReceiver::class.java)
+                .putExtra(PackageInstaller.EXTRA_SESSION_ID, 11)
+                .putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_PENDING_USER_ACTION)
+                .putExtra(Intent.EXTRA_INTENT, Intent("test.RECEIVER_CONFIRM")),
+        )
+        val launched = shadowOf(app).nextStartedActivity
+        assertNotNull(launched)
+        assertEquals("test.RECEIVER_CONFIRM", launched.action)
+        assertTrue((launched.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+        assertEquals(11, preferences.getInt("active", -1))
+
+        // Terminal failure clears active and records result_text without needing Activity BAL.
+        receiver.onReceive(
+            app,
+            Intent(app, UpdateInstallResultReceiver::class.java)
+                .putExtra(PackageInstaller.EXTRA_SESSION_ID, 11)
+                .putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE_BLOCKED),
+        )
+        assertNull(shadowOf(app).nextStartedActivity)
+        assertEquals(-1, preferences.getInt("active", -1))
+        assertTrue(preferences.getString("result_text", "").orEmpty().contains("系统阻止安装"))
     }
 
     @Test

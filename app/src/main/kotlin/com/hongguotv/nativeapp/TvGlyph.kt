@@ -18,6 +18,23 @@ internal class TvGlyph(private val kind: Int, private val size: Int, var ink: In
             12 -> { c.drawArc(3f,3f,21f,21f,135f,270f,false,pen); line(12f,12f,17f,7f); c.drawCircle(12f,12f,1f,pen) }
             13 -> { c.drawRoundRect(2f,4f,22f,20f,2f,2f,pen); line(5f,9f,11f,9f); line(15f,9f,19f,9f); line(8f,15f,17f,15f) }
             14 -> { line(3f,4f,21f,4f,21f,17f,10f,17f,5f,21f,5f,17f,3f,17f,3f,4f); line(7f,9f,17f,9f); line(7f,13f,13f,13f) }
+            // 15: 历史记录时钟图标
+            15 -> { c.drawCircle(12f,12f,8.5f,pen); line(12f,7.5f,12f,12.5f,15.5f,14.5f) }
+            // 16: 小电视品牌图标（双天线圆角电视）
+            16 -> {
+                line(7.5f,3.5f,10.5f,7f)
+                line(16.5f,3.5f,13.5f,7f)
+                c.drawRoundRect(3f,7f,21f,20f,3.5f,3.5f,pen)
+                line(8f,12f,10f,14f)
+                line(16f,12f,14f,14f)
+            }
+            // 17: 正在预览/热播音律动效条
+            17 -> {
+                line(5f,18f,5f,11f)
+                line(10f,18f,10f,6f)
+                line(15f,18f,15f,9f)
+                line(20f,18f,20f,13f)
+            }
             0 -> { line(3f,11f,12f,3f,21f,11f); line(5f,10f,5f,21f,10f,21f,10f,15f,14f,15f,14f,21f,19f,21f,19f,10f) }
             1 -> { for(x in listOf(4f,14f)) for(y in listOf(4f,14f)) c.drawRoundRect(x,y,x+6,y+6,1f,1f,pen) }
             8 -> { c.drawCircle(12f,12f,9f,pen); line(10f,8f,16f,12f,10f,16f,10f,8f) }

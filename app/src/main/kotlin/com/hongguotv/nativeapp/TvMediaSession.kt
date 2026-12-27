@@ -7,20 +7,77 @@ import android.content.Context
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 
+internal interface MediaSessionHost {
+    fun setFlags(flags: Int)
+    fun setCallback(callback: MediaSession.Callback?, handler: Handler?)
+    fun setMetadata(metadata: MediaMetadata)
+    fun setPlaybackState(state: PlaybackState)
+    fun setActive(active: Boolean)
+    fun release()
+}
+
+private class PlatformMediaSessionHost(appContext: Context) : MediaSessionHost {
+    private val session = MediaSession(appContext, "HongguoTV")
+
+    override fun setFlags(flags: Int) = session.setFlags(flags)
+
+    override fun setCallback(callback: MediaSession.Callback?, handler: Handler?) =
+        session.setCallback(callback, handler)
+
+    override fun setMetadata(metadata: MediaMetadata) = session.setMetadata(metadata)
+
+    override fun setPlaybackState(state: PlaybackState) = session.setPlaybackState(state)
+
+    override fun setActive(active: Boolean) {
+        session.isActive = active
+    }
+
+    override fun release() = session.release()
+}
+
 /** Foreground-only session; no background playback service or extra runtime dependency. */
-class TvMediaSession(
+class TvMediaSession internal constructor(
     context: Context,
     onPlay: () -> Unit,
     onPause: () -> Unit,
     onSeek: (Long) -> Unit,
     onSkip: (Int) -> Unit,
     onStop: () -> Unit,
+    sdkInt: Int,
+    hostFactory: (Context) -> MediaSessionHost,
 ) {
-    private val session =
-        MediaSession(context, "HongguoTV").apply {
+    constructor(
+        context: Context,
+        onPlay: () -> Unit,
+        onPause: () -> Unit,
+        onSeek: (Long) -> Unit,
+        onSkip: (Int) -> Unit,
+        onStop: () -> Unit,
+    ) : this(
+        context,
+        onPlay,
+        onPause,
+        onSeek,
+        onSkip,
+        onStop,
+        Build.VERSION.SDK_INT,
+        ::PlatformMediaSessionHost,
+    )
+
+    private val appContext = context.applicationContext ?: context
+    private val session: MediaSessionHost =
+        hostFactory(appContext).apply {
+            if (sdkInt < Build.VERSION_CODES.O) {
+                @Suppress("DEPRECATION")
+                setFlags(
+                    MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or
+                        MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS
+                )
+            }
             setCallback(
                 object : MediaSession.Callback() {
                     override fun onPlay() = onPlay.invoke()
@@ -76,14 +133,16 @@ class TvMediaSession(
                 .setState(state, position, if (state == PlaybackState.STATE_PLAYING) speed else 0f)
                 .build()
         )
-        session.isActive = true
+        session.setActive(true)
     }
 
     fun deactivate() {
-        session.isActive = false
+        session.setActive(false)
     }
 
     fun release() {
+        session.setActive(false)
+        session.setCallback(null, null)
         session.release()
     }
 }

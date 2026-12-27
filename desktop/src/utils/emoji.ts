@@ -4,7 +4,7 @@
  * 红果 / 抖音弹幕与评论常见 `[表情]` 短码到 Unicode 彩色表情映射。
  * 未知标签原样保留，并自动清理不可见对象占位符 U+FFFC。
  */
-const TAG_TO_EMOJI: Record<string, string> = {
+export const TAG_TO_EMOJI: Readonly<Record<string, string>> = {
   '[笑哭]': '😂',
   '[破涕为笑]': '😂',
   '[飙泪笑]': '😂',
@@ -52,6 +52,7 @@ const TAG_TO_EMOJI: Record<string, string> = {
   '[奋斗]': '💪',
   '[打气]': '💪',
   '[稳]': '👌',
+  '[OK]': '👌',
   '[ok]': '👌',
   '[好的]': '👌',
   '[弱]': '👎',
@@ -170,15 +171,34 @@ const TAG_TO_EMOJI: Record<string, string> = {
   '[菜刀]': '🔪',
   '[刀]': '🔪',
   '[便便]': '💩',
+  // 与 TV 端 CommentEmoji / :core 保持 100% 同步的补充标签
+  '[100]': '💯',
+  '[叹气]': '😮‍💨',
+  '[哈欠]': '🥱',
+  '[小红花]': '🌸',
+  '[抓狂]': '😫',
+  '[来看我]': '👀',
+  '[灵机一动]': '💡',
+  '[牛]': '🐮',
+  '[猫]': '🐱',
+  '[看]': '👀',
+  '[药丸]': '💊',
+  '[衰]': '😩',
+  '[钱]': '💰',
+  '[闪电]': '⚡',
 };
 
-const BRACKET_EMOJI_RE = /\[[^[\]\r\n]{1,16}\]/g;
+const BRACKET_EMOJI_RE = /(?:\[([^[\]［］【】\r\n]{1,20})\]|［([^[\]［］【】\r\n]{1,20})］|【([^[\]［］【】\r\n]{1,20})】)/g;
 
-/** 将弹幕或评论中的 `[笑哭]` 等短码渲染为彩色 Emoji；未知标签保持原样。 */
+/** 将弹幕或评论中的 `[笑哭]` / `［笑哭］` / `【笑哭】` 等短码渲染为彩色 Emoji；未知或错配括号标签保持原样。 */
 export function renderBracketEmojis(text: string): string {
   const cleaned = (text || '').replace(/\uFFFC/g, '');
-  if (!cleaned.includes('[')) return cleaned;
-  return cleaned.replace(BRACKET_EMOJI_RE, (tag) => TAG_TO_EMOJI[tag] ?? TAG_TO_EMOJI[tag.toLowerCase()] ?? tag);
+  if (!cleaned.includes('[') && !cleaned.includes('［') && !cleaned.includes('【')) return cleaned;
+  return cleaned.replace(BRACKET_EMOJI_RE, (raw, ascii?: string, full?: string, lenticular?: string) => {
+    const inner = ascii ?? full ?? lenticular ?? '';
+    const key = `[${inner}]`;
+    return TAG_TO_EMOJI[key] ?? TAG_TO_EMOJI[key.toLowerCase()] ?? raw;
+  });
 }
 
 /** 规范化预约 ID（剥离 reservation: 前缀），用于跨接口与按钮锁定比对。 */

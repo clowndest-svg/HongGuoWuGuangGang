@@ -61,22 +61,25 @@ class RankBrowserState(
     private val clock: () -> Long = System::currentTimeMillis,
     private val ttlMillis: Long = 10 * 60_000,
 ) {
-    var board = RankBoard.ALL
-    var topic = ""
-    var page = 1
-    var selectedId = ""
-    val snapshots = mutableMapOf<RankBoard, RankSnapshot>()
+    @Volatile var board = RankBoard.ALL
+    @Volatile var topic = ""
+    @Volatile var page = 1
+    @Volatile var selectedId = ""
+    val snapshots: MutableMap<RankBoard, RankSnapshot> = java.util.concurrent.ConcurrentHashMap()
     private val loadedAt = mutableMapOf<RankBoard, Long>()
     private val refreshing = mutableSetOf<RankBoard>()
 
     /** 界面层只读视图：该榜是否正在加载。 */
-    fun isRefreshing(target: RankBoard) = target in refreshing
+    fun isRefreshing(target: RankBoard): Boolean = synchronized(refreshing) { target in refreshing }
 
     /** TTL 内已有缓存则无需任何请求。 */
     fun isFresh(target: RankBoard = board): Boolean {
-        val at = loadedAt[target] ?: return false
+        val at = synchronized(refreshing) { loadedAt[target] } ?: return false
         return clock() - at < ttlMillis
     }
+
+    /** 线程安全读取榜单快照。 */
+    fun snapshot(target: RankBoard = board): RankSnapshot? = snapshots[target]
 
     /** 声明开始拉取；该榜已在途时返回 false（同榜去重，跨榜互不影响）。 */
     fun beginRefresh(target: RankBoard): Boolean {

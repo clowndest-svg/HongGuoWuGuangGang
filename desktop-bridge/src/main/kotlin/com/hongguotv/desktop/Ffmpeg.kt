@@ -11,9 +11,15 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** 统一 FFmpeg 参数及进程生命周期，避免播放中断后遗留后台转码。 */
-internal class Ffmpeg(private val executable: String, capabilities: Probe? = null) : Closeable {
+internal class Ffmpeg(
+    private val executable: String,
+    capabilities: Probe? = null,
+    private val clock: () -> Long = System::nanoTime,
+    private val imageTimeoutMs: Long = 8_000L,
+) : Closeable {
     data class Probe(val version: String, val avc: Boolean, val hevc: Boolean, val vvc: Boolean,
                      val x264: Boolean, val aac: Boolean) {
         val available get() = version.isNotBlank() && x264 && aac
@@ -26,12 +32,22 @@ internal class Ffmpeg(private val executable: String, capabilities: Probe? = nul
     }
 
     private val jobs = mutableSetOf<Job>()
+    private val imageProcesses = mutableSetOf<Process>()
     private val imageSemaphore = Semaphore(4)
     private var closed = false
+    private val threadCount = minOf(4, Runtime.getRuntime().availableProcessors().coerceAtLeast(1)).toString()
+    internal val configuredThreads: Int get() = threadCount.toInt()
     private val watchdog = timer("ffmpeg-watchdog").apply {
         scheduleWithFixedDelay({
             synchronized(this@Ffmpeg) { jobs.toList() }.forEach { job -> runCatching { job.checkTimeout() } }
         }, 1, 1, TimeUnit.SECONDS)
+    }
+
+    private fun terminateProcessTree(process: Process) {
+        val handle = process.toHandle()
+        runCatching { handle.descendants().forEach { runCatching { it.destroyForcibly() } } }
+        if (process.isAlive) runCatching { handle.destroyForcibly() }
+        runCatching { process.waitFor(500, TimeUnit.MILLISECONDS) }
     }
 
     // 管道必须边运行边排空，避免较长的编解码器列表堵住子进程。
@@ -65,6 +81,7 @@ internal class Ffmpeg(private val executable: String, capabilities: Probe? = nul
             throw IOException("图片转码繁忙，请稍后重试")
         }
         try {
+            if (closed) throw IOException("转码服务已关闭")
             runCatching { convertImageViaPipe(inputBytes) }
                 .getOrNull()
                 ?.takeIf(::isJpegBytes)
@@ -77,7 +94,7 @@ internal class Ffmpeg(private val executable: String, capabilities: Probe? = nul
                 if (!isJpegBytes(out)) throw IOException("封面转换未生成有效 JPEG")
                 return out
             } finally {
-                Files.deleteIfExists(temp)
+                runCatching { Files.deleteIfExists(temp) }
             }
         } finally {
             imageSemaphore.release()
@@ -106,6 +123,20 @@ internal class Ffmpeg(private val executable: String, capabilities: Probe? = nul
     }
 
     private fun runImageProcess(process: Process, stdinBytes: ByteArray?): ByteArray {
+        synchronized(this) {
+            if (closed) {
+                terminateProcessTree(process)
+                throw IOException("转码服务已关闭")
+            }
+            imageProcesses.add(process)
+        }
+        val timedOut = AtomicBoolean(false)
+        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(imageTimeoutMs)
+        val timeoutTask = watchdog.schedule({
+            timedOut.set(true)
+            terminateProcessTree(process)
+            runCatching { process.inputStream.close() }
+        }, imageTimeoutMs, TimeUnit.MILLISECONDS)
         val writer = stdinBytes?.let { payload ->
             thread(isDaemon = true, name = "ffmpeg-cover-in") {
                 runCatching {
@@ -118,16 +149,21 @@ internal class Ffmpeg(private val executable: String, capabilities: Probe? = nul
         }
         return try {
             val out = process.inputStream.use { it.readNBytes(4 * 1024 * 1024 + 1) }
+            if (timedOut.get()) throw IOException("图片转码超时")
             if (out.size > 4 * 1024 * 1024) throw IOException("转换后封面过大")
-            if (!process.waitFor(8, TimeUnit.SECONDS) || process.exitValue() != 0) {
-                throw IOException("图片解码失败")
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime()).coerceAtLeast(1L)
+            if (!process.waitFor(remainingMs, TimeUnit.MILLISECONDS) || process.exitValue() != 0) {
+                throw IOException(if (timedOut.get()) "图片转码超时" else "图片解码失败")
             }
-            writer?.join(500)
             out
         } finally {
-            if (process.isAlive) process.toHandle().destroyForcibly()
+            timeoutTask.cancel(false)
+            synchronized(this) { imageProcesses.remove(process) }
+            if (process.isAlive || timedOut.get()) terminateProcessTree(process)
             runCatching { process.inputStream.close() }
             runCatching { process.outputStream.close() }
+            runCatching { process.errorStream.close() }
+            writer?.join(500)
         }
     }
 
@@ -140,20 +176,24 @@ internal class Ffmpeg(private val executable: String, capabilities: Probe? = nul
         pipeOutput = true,
     )
 
-    fun hls(input: String, directory: Path, offset: Double, firstSegment: Long): Job = start(
+    internal fun buildHlsArgs(input: String, directory: Path, offset: Double, firstSegment: Long): List<String> =
         inputArgs(input, offset, live = true) + codecs + listOf(
             "-f", "hls", "-hls_time", "2", "-hls_list_size", "90", "-hls_delete_threshold", "6",
             "-hls_flags", if (firstSegment == 0L) "independent_segments+temp_file+delete_segments"
                 else "independent_segments+temp_file+delete_segments+discont_start",
             "-start_number", firstSegment.toString(),
-            "-hls_segment_filename", directory.resolve("segment-%d.ts").toString(),
+            "-hls_segment_filename", hlsSegmentPattern(directory),
             directory.resolve("index.m3u8").toString(),
-        ),
-    )
+        )
+
+    fun hls(input: String, directory: Path, offset: Double, firstSegment: Long): Job =
+        start(buildHlsArgs(input, directory, offset, firstSegment))
 
     private fun inputArgs(input: String, offset: Double, live: Boolean = false): List<String> = buildList {
-        addAll(listOf("-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "4"))
+        addAll(listOf("-hide_banner", "-loglevel", "error", "-nostdin", "-threads", threadCount))
         addAll(listOf("-xerror", "-nostats", "-progress", "pipe:2"))
+        // 缩短本地回环 MP4 探测开销，显著降低切集与 Seek 首帧等待。
+        addAll(listOf("-probesize", "1000000", "-analyzeduration", "1000000"))
         // HLS 按播放速度生成，防止短时间滚掉电视尚未读取的开头。
         if (live) add("-re")
         if (offset > 0) addAll(listOf("-ss", offset.toString()))
@@ -163,8 +203,8 @@ internal class Ffmpeg(private val executable: String, capabilities: Probe? = nul
 
     private val codecs = listOf(
         "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
-        "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-threads:v", "4",
-        "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced*2)",
+        "-c:v", "libx264", "-preset", "superfast", "-crf", "22", "-tune", "zerolatency", "-threads:v", threadCount,
+        "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced*2)", "-sc_threshold", "0",
         "-af", "aresample=async=1:first_pts=0",
         "-c:a", "aac", "-b:a", "128k",
     )
@@ -188,8 +228,9 @@ internal class Ffmpeg(private val executable: String, capabilities: Probe? = nul
     }
 
     inner class Job(val process: Process, private val probing: Boolean, private val pipeOutput: Boolean) : Closeable {
-        @Volatile private var lastData = System.nanoTime()
+        @Volatile private var lastData = clock()
         @Volatile private var started = false
+        @Volatile private var clientWriting = false
         @Volatile private var timedOut = false
         @Volatile private var cancelled = false
         @Volatile private var reason: String? = null
@@ -227,16 +268,30 @@ internal class Ffmpeg(private val executable: String, capabilities: Probe? = nul
         }
 
         fun activity() {
-            lastData = System.nanoTime()
+            lastData = clock()
             started = true
+        }
+
+        /** 标记是否阻塞在向播放器写入响应体（例如用户按空格暂停视频导致浏览器停止拉流）。 */
+        fun setClientWriting(waiting: Boolean) {
+            if (!waiting && started) lastData = clock()
+            clientWriting = waiting
         }
 
         fun checkTimeout() {
             if (!process.isAlive) return
-            val seconds = when { probing -> 3L; started -> 45L; else -> 15L }
-            if (cancelled || System.nanoTime() - lastData > TimeUnit.SECONDS.toNanos(seconds)) {
+            // 先读 clientWriting 再读 lastData，与 setClientWriting(false) 先刷新 lastData 再置 false 配对，避免解除暂停瞬间误杀健康进程。
+            val writing = clientWriting
+            val last = lastData
+            val seconds = when {
+                probing -> 3L
+                !started -> 15L
+                writing -> 1800L
+                else -> 45L
+            }
+            if (cancelled || clock() - last > TimeUnit.SECONDS.toNanos(seconds)) {
                 if (!cancelled) timedOut = true
-                process.toHandle().destroyForcibly()
+                terminateProcessTree(process)
             }
         }
 
@@ -286,10 +341,11 @@ internal class Ffmpeg(private val executable: String, capabilities: Probe? = nul
     }
 
     override fun close() {
-        val remaining = synchronized(this) {
+        val (remaining, images) = synchronized(this) {
             closed = true
-            jobs.toList()
+            jobs.toList() to imageProcesses.toList().also { imageProcesses.clear() }
         }
+        images.forEach { runCatching { terminateProcessTree(it) } }
         remaining.forEach { runCatching { it.cancel() } }
         remaining.forEach { runCatching { it.close() } }
         watchdog.shutdownNow()
@@ -339,7 +395,18 @@ internal class HlsOutput(
     }
 }
 
+/** 转义目录路径中的 `%` 为 `%%`，避免 Windows 用户名含 `%` 破坏 FFmpeg `-hls_segment_filename` 格式化模板。 */
+internal fun hlsSegmentPattern(directory: Path): String {
+    val escapedDir = directory.toString().replace("%", "%%")
+    val sep = directory.fileSystem.separator
+    return if (escapedDir.endsWith(sep)) "${escapedDir}segment-%d.ts" else "${escapedDir}${sep}segment-%d.ts"
+}
+
 internal fun removeHlsDirectory(directory: Path) {
-    Files.newDirectoryStream(directory).use { entries -> entries.forEach(Files::deleteIfExists) }
-    Files.deleteIfExists(directory)
+    runCatching {
+        Files.newDirectoryStream(directory).use { entries ->
+            entries.forEach { runCatching { Files.deleteIfExists(it) } }
+        }
+    }
+    runCatching { Files.deleteIfExists(directory) }
 }

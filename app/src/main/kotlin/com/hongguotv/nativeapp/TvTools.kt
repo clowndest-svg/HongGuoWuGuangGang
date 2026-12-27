@@ -74,9 +74,11 @@ class TvTools(private val activity: Activity) {
     }
 
     fun close() {
-        dialog?.dismiss()
+        val current = dialog
+        dialog = null
         phone?.close()
         phone = null
+        current?.dismiss()
     }
 
     fun destroy() {
@@ -125,6 +127,29 @@ class TvTools(private val activity: Activity) {
             .setPositiveButton("删除所选", null)
             .create()
         open(next, anchor)
+        val checkTint =
+            android.content.res.ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(TvStyle.accent, TvStyle.muted),
+            )
+        next.listView.adapter =
+            object : ArrayAdapter<String>(activity, android.R.layout.simple_list_item_multiple_choice, labels) {
+                override fun getView(
+                    position: Int,
+                    convertView: View?,
+                    parent: android.view.ViewGroup,
+                ): View {
+                    val view = super.getView(position, convertView, parent) as CheckedTextView
+                    view.setTextColor(TvStyle.text)
+                    view.checkMarkTintList = checkTint
+                    view.setBackgroundColor(Color.TRANSPARENT)
+                    return view
+                }
+            }
+        next.listView.setBackgroundColor(TvStyle.surface)
+        next.listView.divider = android.graphics.drawable.ColorDrawable(TvStyle.outline)
+        next.listView.dividerHeight = maxOf(1, dp(1))
+        next.listView.selector = android.graphics.drawable.ColorDrawable(TvStyle.raised)
         next.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
             val selectAll = !checked.all { it }
             checked.fill(selectAll)
@@ -316,6 +341,17 @@ class TvTools(private val activity: Activity) {
                 .setNegativeButton("返回", null)
                 .create()
         open(next, anchor)
+        val back = next.getButton(AlertDialog.BUTTON_NEGATIVE)
+        if (back != null) {
+            if (back.id == View.NO_ID) back.id = View.generateViewId()
+            choices.forEachIndexed { i, v ->
+                if (i + 4 >= choices.size) {
+                    v.nextFocusDownId =
+                        if (i / 4 < choices.lastIndex / 4) choices.last().id else back.id
+                }
+            }
+            choices.lastOrNull()?.let { back.nextFocusUpId = it.id }
+        }
         next.window?.setLayout(
             (activity.resources.displayMetrics.widthPixels * .85f).toInt(),
             android.view.ViewGroup.LayoutParams.WRAP_CONTENT,

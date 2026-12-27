@@ -8,7 +8,9 @@ import org.json.JSONObject
 
 /** One official website login session; its CSRF cookies survive send/verify/poll. */
 class WebLogin(http: OkHttpClient) {
+    private val stateLock = Any()
     private val cookies = mutableListOf<Cookie>()
+    private val activeCalls = mutableSetOf<Call>()
     private val client =
         http
             .newBuilder()
@@ -16,36 +18,61 @@ class WebLogin(http: OkHttpClient) {
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
-    @Volatile private var activeCall: Call? = null
+    private val noRetryClient =
+        client
+            .newBuilder()
+            .retryOnConnectionFailure(false)
+            .build()
 
     fun cancel() {
-        activeCall?.cancel()
+        val snapshot = synchronized(stateLock) {
+            if (activeCalls.isEmpty()) return
+            activeCalls.toList().also { activeCalls.clear() }
+        }
+        snapshot.forEach { runCatching { it.cancel() } }
     }
 
     private fun execute(request: Request): Response {
-        val matching =
-            cookies.filter { it.matches(request.url) && it.expiresAt > System.currentTimeMillis() }
+        val now = System.currentTimeMillis()
+        val cookieHeader = synchronized(stateLock) {
+            cookies
+                .filter { it.matches(request.url) && it.expiresAt > now }
+                .joinToString("; ") { "${it.name}=${it.value}" }
+        }
         val scoped =
             request
                 .newBuilder()
                 .apply {
-                    if (matching.isNotEmpty())
-                        header("Cookie", matching.joinToString("; ") { "${it.name}=${it.value}" })
+                    if (cookieHeader.isNotEmpty()) header("Cookie", cookieHeader)
                 }
                 .build()
-        val call = client.newCall(scoped)
-        activeCall = call
+        val transport = if (scoped.body != null) noRetryClient else client
+        val call = transport.newCall(scoped)
+        synchronized(stateLock) { activeCalls += call }
         val response =
             try {
                 call.execute()
             } finally {
-                if (activeCall === call) activeCall = null
+                synchronized(stateLock) { activeCalls -= call }
             }
-        for (cookie in Cookie.parseAll(request.url, response.headers)) {
-            cookies.removeAll {
-                it.name == cookie.name && it.domain == cookie.domain && it.path == cookie.path
+        val parsed = Cookie.parseAll(request.url, response.headers)
+        if (parsed.isNotEmpty()) {
+            val after = System.currentTimeMillis()
+            synchronized(stateLock) {
+                for (cookie in parsed) {
+                    val iter = cookies.iterator()
+                    while (iter.hasNext()) {
+                        val existing = iter.next()
+                        if (existing.name == cookie.name &&
+                            existing.domain == cookie.domain &&
+                            existing.path == cookie.path
+                        ) {
+                            iter.remove()
+                        }
+                    }
+                    if (cookie.expiresAt > after) cookies += cookie
+                }
             }
-            if (cookie.expiresAt > System.currentTimeMillis()) cookies += cookie
         }
         return response
     }
@@ -61,7 +88,7 @@ class WebLogin(http: OkHttpClient) {
         data: Map<String, String>? = null,
         params: Map<String, String> = emptyMap(),
     ): JSONObject {
-        val url = (BASE + path).toHttpUrl().newBuilder()
+        val urlBuilder = (BASE + path).toHttpUrl().newBuilder()
         (mapOf(
                 "aid" to "513755",
                 "passport_jssdk_version" to "3.4.10",
@@ -70,20 +97,26 @@ class WebLogin(http: OkHttpClient) {
                 "is_from_ttaccountsdk" to "1",
                 "language" to "zh",
             ) + params)
-            .forEach { (k, v) -> url.addQueryParameter(k, v) }
+            .forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
+        val builtUrl = urlBuilder.build()
         val request =
             Request.Builder()
-                .url(url.build())
+                .url(builtUrl)
                 .header("User-Agent", UA)
                 .header("Referer", "$BASE/")
                 .header("Origin", BASE)
                 .header("Accept", "application/json, text/javascript")
-        cookies
-            .firstOrNull { it.name == "passport_csrf_token" && it.matches(url.build()) }
-            ?.let { request.header("x-tt-passport-csrf-token", it.value) }
+        val csrf = synchronized(stateLock) {
+            cookies
+                .firstOrNull { it.name == "passport_csrf_token" && it.matches(builtUrl) }
+                ?.value
+        }
+        csrf?.let { request.header("x-tt-passport-csrf-token", it) }
         if (data != null)
             request.post(FormBody.Builder().apply { data.forEach { (k, v) -> add(k, v) } }.build())
-        return execute(request.build()).use { JSONObject(cloudResponse(it)) }
+        return execute(request.build()).use {
+            parseJsonObject(cloudResponse(it), "官网登录响应格式异常，请稍后重试")
+        }
     }
 
     private fun checked(reply: JSONObject): JSONObject {
@@ -100,8 +133,17 @@ class WebLogin(http: OkHttpClient) {
 
     fun qr(): Qr {
         val data = checked(call("/passport/web/get_qrcode/", params = mapOf("next" to "$BASE/")))
-        token = data.getString("token")
-        val encoded = data.getString("qrcode").substringAfter("base64,")
+        val nextToken = data.str("token")
+        val rawQr = data.str("qrcode")
+        if (nextToken.isEmpty() || rawQr.isEmpty()) throw IOException("官网二维码数据缺失，请稍后重试")
+        val encoded = rawQr.substringAfter("base64,")
+        val imageBytes =
+            try {
+                decode64(encoded)
+            } catch (e: Exception) {
+                throw IOException("官网二维码图片格式异常", e)
+            }
+        synchronized(stateLock) { token = nextToken }
         val expiry = data.optLong("expire_time", 180)
         val seconds =
             if (expiry > 1_000_000_000)
@@ -110,16 +152,17 @@ class WebLogin(http: OkHttpClient) {
                     .coerceAtMost(600)
                     .toInt()
             else expiry.coerceIn(0, 600).toInt()
-        return Qr(decode64(encoded), seconds, authorizationAppUrl(data.optString("qrcode_index_url"), token))
+        return Qr(imageBytes, seconds, authorizationAppUrl(data.optString("qrcode_index_url"), nextToken))
     }
 
     /** Returns false while awaiting the user's scan/confirmation. */
     fun poll(): Boolean {
-        check(token.isNotBlank()) { "请先获取二维码" }
+        val currentToken = synchronized(stateLock) { token }
+        check(currentToken.isNotBlank()) { "请先获取二维码" }
         val reply =
             call(
                 "/passport/web/check_qrconnect/",
-                params = mapOf("next" to "$BASE/", "token" to token),
+                params = mapOf("next" to "$BASE/", "token" to currentToken),
             )
         val data = checked(reply)
         val status = data.optString("status")
@@ -163,21 +206,25 @@ class WebLogin(http: OkHttpClient) {
     }
 
     fun send(number: String): PhoneLogin.Sent {
-        if (cookies.none { it.name == "passport_csrf_token" }) qr()
-        mobile = if (number.startsWith("+")) number else "+86 $number"
+        val needsCsrf = synchronized(stateLock) {
+            cookies.none { it.name == "passport_csrf_token" }
+        }
+        if (needsCsrf) qr()
+        val formatted = if (number.startsWith("+")) number else "+86 $number"
+        synchronized(stateLock) { mobile = formatted }
         val data =
             checked(
                 call(
                     "/passport/web/send_code/",
                     mapOf(
-                        "mobile" to mix(mobile),
+                        "mobile" to mix(formatted),
                         "type" to mix("24"),
                         "mix_mode" to "1",
                         "fixed_mix_mode" to "1",
                     ),
                 )
             )
-        sent = true
+        synchronized(stateLock) { sent = true }
         return PhoneLogin.Sent(
             data.optString("mobile").ifBlank { "你的手机" },
             data.optInt("retry_time", 60),
@@ -185,12 +232,15 @@ class WebLogin(http: OkHttpClient) {
     }
 
     fun verify(code: String): AccountCredentials {
-        check(sent) { "请先发送验证码" }
+        val currentMobile = synchronized(stateLock) {
+            check(sent) { "请先发送验证码" }
+            mobile
+        }
         checked(
             call(
                 "/passport/web/sms_login/",
                 mapOf(
-                    "mobile" to mix(mobile),
+                    "mobile" to mix(currentMobile),
                     "code" to mix(code),
                     "login_only" to "true",
                     "mix_mode" to "1",
@@ -201,23 +251,29 @@ class WebLogin(http: OkHttpClient) {
         return credentials()
     }
 
-    private fun hasSession() =
-        cookies.any {
-            it.name in listOf("sessionid", "sessionid_ss") &&
-                it.matches(BASE.toHttpUrl()) &&
-                it.expiresAt > System.currentTimeMillis()
+    private fun hasSession(): Boolean {
+        val baseUrl = BASE.toHttpUrl()
+        val now = System.currentTimeMillis()
+        return synchronized(stateLock) {
+            cookies.any {
+                it.name in listOf("sessionid", "sessionid_ss") &&
+                    it.matches(baseUrl) &&
+                    it.expiresAt > now
+            }
         }
+    }
 
     fun credentials(): AccountCredentials {
         check(hasSession()) { "官网尚未下发登录态，请先在手机确认登录" }
         checked(call("/passport/account/info/v2/"))
-        return AccountCredentials(
+        val baseUrl = BASE.toHttpUrl()
+        val now = System.currentTimeMillis()
+        val header = synchronized(stateLock) {
             cookies
-                .filter {
-                    it.matches(BASE.toHttpUrl()) && it.expiresAt > System.currentTimeMillis()
-                }
+                .filter { it.matches(baseUrl) && it.expiresAt > now }
                 .joinToString("; ") { "${it.name}=${it.value}" }
-        )
+        }
+        return AccountCredentials(header)
     }
 
     companion object {

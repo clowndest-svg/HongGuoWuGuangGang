@@ -32,26 +32,28 @@ internal fun videoDecoderCandidates(
     candidates: List<MediaCodecInfo>,
     format: Format,
     mode: VideoDecoderMode,
+    allowHighResSoftwareFallback: Boolean = true,
 ): List<MediaCodecInfo> = orderVideoDecoders(
     candidates.filter {
-        if (it.softwareOnly) supportsSoftwareFormat(it, format) else mode != VideoDecoderMode.SOFTWARE_ONLY
+        if (it.softwareOnly) {
+            supportsSoftwareFormat(it, format) &&
+                (allowHighResSoftwareFallback || mode == VideoDecoderMode.SOFTWARE_ONLY ||
+                    format.width <= 0 || format.height <= 0 || minOf(format.width, format.height) <= 720)
+        } else mode != VideoDecoderMode.SOFTWARE_ONLY
     },
     { it.softwareOnly }, { it.hardwareAccelerated }, { it.isFormatSupported(format) },
 ) { supportsCompatibleHevc(it, format, mode) }
 
-/** The source commonly declares Main@L6.2 even for small SDR video. Only relax that known
- * declaration, within 1080P/30fps and the decoder's actual profile/size/rate capabilities.
- * Low-memory limits and runtime software fallback still apply before/after codec creation. */
+/** 对齐手机端 HEVC 硬解放宽策略：放宽任意虚高 Main Profile Level，只要硬件解码器实际功能、尺寸（短边 <=1088，长边 <=2400）与帧率（<=60fps）支持即走硬解。 */
 @UnstableApi
 internal fun supportsCompatibleHevc(codec: MediaCodecInfo, format: Format, mode: VideoDecoderMode): Boolean {
     if (mode == VideoDecoderMode.SOFTWARE_ONLY) return false
     if (mode == VideoDecoderMode.COMPATIBLE_HARDWARE) return supportsHevcWithoutLevel(codec, format)
     val profile = MediaCodecUtil.getCodecProfileAndLevel(format) ?: return false
     if (profile.first != CodecProfileLevel.HEVCProfileMain ||
-        profile.second != CodecProfileLevel.HEVCMainTierLevel62 ||
-        minOf(format.width, format.height) !in 1..1080 || maxOf(format.width, format.height) > 2400 ||
-        format.frameRate > 30f) return false
-    // Missing frame rate is not permission to skip the device's rate limit.
+        minOf(format.width, format.height) !in 1..1088 || maxOf(format.width, format.height) > 2400 ||
+        format.frameRate > 60f) return false
+    // 缺失帧率不能跳过硬件帧率上限，缺省按 30fps 校验。
     return supportsHevcWithoutLevel(codec,
         if (format.frameRate <= 0) format.buildUpon().setFrameRate(30f).build() else format)
 }
@@ -95,7 +97,11 @@ internal fun acceptsPlaybackTrack(
     if (track == null) return safety.accepts(null, mode == VideoDecoderMode.SOFTWARE_ONLY)
     if (!isTvVideoTrack(track) || CodecCapabilities.failed(track, failureScope)) return false
     val support = videoDecoderSupport(track, mode)
-    return support.playable && safety.accepts(track, support.softwareOnly)
+    if (!support.playable) return false
+    if (support.softwareOnly && mode != VideoDecoderMode.SOFTWARE_ONLY && minOf(track.width, track.height) > 720) {
+        return false
+    }
+    return safety.accepts(track, support.softwareOnly)
 }
 
 @UnstableApi
@@ -106,8 +112,14 @@ internal fun acceptsPlaybackTrack(
     failureScope: String,
     automaticQuality: Boolean,
 ): Boolean {
-    // 正式播放始终需要实轨。手动画质只免除自动降档约束，仍需核对设备能力。
+    // 正式播放始终需要实轨。手动画质只免除自动降档约束，仍需核对设备能力并禁止隐式 1080P 软解。
     if (track == null) return false
     if (automaticQuality) return acceptsPlaybackTrack(track, safety, mode, failureScope)
-    return isTvVideoTrack(track) && videoDecoderSupport(track, mode).playable
+    if (!isTvVideoTrack(track)) return false
+    val support = videoDecoderSupport(track, mode)
+    if (!support.playable) return false
+    if (support.softwareOnly && mode != VideoDecoderMode.SOFTWARE_ONLY && minOf(track.width, track.height) > 720) {
+        return false
+    }
+    return true
 }

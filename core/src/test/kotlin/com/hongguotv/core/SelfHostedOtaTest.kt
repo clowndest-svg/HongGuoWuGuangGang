@@ -51,32 +51,55 @@ class SelfHostedOtaTest {
         MockWebServer().use { server ->
             server.start()
             var fallbackDownloads = 0
+            var fallbackLatestCalls = 0
             var accepted = 0L
+            var selfHostedEnabled = true
             val fallback = object : AppUpdateSource {
-                override fun latest() = AppUpdate.parse(payload)
+                override fun latest(): AppUpdate {
+                    fallbackLatestCalls++
+                    return AppUpdate.parse(payload)
+                }
                 override fun download(update: AppUpdate, file: File, progress: (Int) -> Unit) { fallbackDownloads++ }
                 override fun cancel() {}
                 override fun close() {}
             }
-            SelfHostedUpdateSource({ keys.public }, fallback, onAcceptedVersion = { accepted = it },
-                host = server.hostName, port = server.port, clock = { 100 }).use { ota ->
+            SelfHostedUpdateSource(
+                { keys.public },
+                fallback,
+                onAcceptedVersion = { accepted = it },
+                host = server.hostName,
+                port = server.port,
+                clock = { 100 },
+                useSelfHosted = { selfHostedEnabled },
+            ).use { ota ->
                 server.enqueue(MockResponse().setBody(envelope().toString()))
                 val primary = ota.latest()
                 assertEquals(58L, accepted)
-                for (response in listOf(MockResponse().setResponseCode(503), MockResponse().setBody("{}"))) {
-                    server.enqueue(response)
-                    val other = ota.latest()
-                    assertEquals(primary, other)
-                    assertNotSame(primary, other)
-                    ota.download(other, File(temp.root, "fallback")) {}
-                }
-                assertEquals(2, fallbackDownloads)
+                // Fail-Closed: primary HTTP error or malformed envelope must NEVER silently downgrade to unsigned fallback.
+                server.enqueue(MockResponse().setResponseCode(503))
+                assertThrows(IOException::class.java) { ota.latest() }
+                server.enqueue(MockResponse().setBody("{}"))
+                assertThrows(UpdateVerificationException::class.java) { ota.latest() }
+                assertEquals(0, fallbackLatestCalls)
+                assertEquals(0, fallbackDownloads)
+                // Explicit manual route switch (useSelfHosted == false) routes to fallback and keeps separate binding.
+                selfHostedEnabled = false
+                val other = ota.latest()
+                assertEquals(primary, other)
+                assertNotSame(primary, other)
+                ota.download(other, File(temp.root, "fallback")) {}
+                assertEquals(1, fallbackLatestCalls)
+                assertEquals(1, fallbackDownloads)
+                selfHostedEnabled = true
                 val file = File(temp.root, "test.apk")
                 server.enqueue(MockResponse().setBody("x".repeat(bytes.size)))
                 assertThrows(IOException::class.java) { ota.download(primary, file) {} }
                 assertFalse(file.exists())
                 server.enqueue(MockResponse().setBody(bytes.decodeToString()))
-                ota.download(primary, file) {}
+                val progress = mutableListOf<Int>()
+                ota.download(primary, file, progress::add)
+                assertEquals(0, progress.first())
+                assertEquals(100, progress.last())
                 assertArrayEquals(bytes, file.readBytes())
                 assertThrows(IOException::class.java) { ota.download(primary.copy(), file) {} }
                 assertEquals(List(3) { "/hongguotv/manifest.json" } + List(2) { "/hongguotv/$name" },

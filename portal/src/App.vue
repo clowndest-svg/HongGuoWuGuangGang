@@ -11,11 +11,15 @@ const SUPPRESS_STORAGE_KEY = 'portal_suppress_reward_prompt_v1';
 const catalog = ref<PortalCatalogData | null>(null);
 const manifests = ref<Record<string, LiveManifestSummary>>({});
 const loadError = ref('');
+const loading = ref(false);
 const selectedAppId = ref<string | null>(null);
 
 const rewardOpen = ref(false);
 const rewardSource = ref<'download' | 'manual'>('manual');
 const rewardDownloadedLabel = ref('');
+let loadRequestId = 0;
+let unmounted = false;
+
 function readSuppressPref(): boolean {
   try {
     return window.localStorage.getItem(SUPPRESS_STORAGE_KEY) === '1';
@@ -52,7 +56,7 @@ function updateSuppressPreference(val: boolean) {
 }
 
 function handleDownloadClick(platform: PlatformArtifactConfig) {
-  if (platform.downloadUrl === '#') return;
+  if (!platform.downloadUrl || platform.downloadUrl === '#') return;
   // <a> download 已在浏览器原生触发，绝不阻拦下载；仅做非强制友情提示。
   if (suppressAutoPrompt.value) return;
   rewardSource.value = 'download';
@@ -61,6 +65,7 @@ function handleDownloadClick(platform: PlatformArtifactConfig) {
 }
 
 function openManualReward() {
+  if (!catalog.value) return;
   rewardSource.value = 'manual';
   rewardDownloadedLabel.value = '';
   rewardOpen.value = true;
@@ -71,12 +76,16 @@ const currentApp = computed(() => {
   return catalog.value.apps.find((a) => a.id === selectedAppId.value) ?? null;
 });
 
-onMounted(async () => {
-  syncRouteFromHash();
-  window.addEventListener('hashchange', syncRouteFromHash);
+async function loadCatalog() {
+  if (loading.value) return;
+  const reqId = ++loadRequestId;
+  loading.value = true;
+  loadError.value = '';
   try {
     const data = await fetchPortalCatalog();
+    if (unmounted || reqId !== loadRequestId) return;
     catalog.value = data;
+    manifests.value = {};
     document.title = `${data.site.title} · 最新版免费下载`;
 
     const tasks: Array<Promise<void>> = [];
@@ -85,6 +94,7 @@ onMounted(async () => {
         const key = `${app.id}:${plat.key}`;
         tasks.push(
           fetchPlatformLiveManifest(plat).then((summary) => {
+            if (unmounted || reqId !== loadRequestId) return;
             manifests.value = { ...manifests.value, [key]: summary };
           }),
         );
@@ -92,11 +102,23 @@ onMounted(async () => {
     }
     await Promise.all(tasks);
   } catch (err) {
-    loadError.value = err instanceof Error ? err.message : '加载软件列表失败，请稍后刷新页面';
+    if (unmounted || reqId !== loadRequestId) return;
+    loadError.value = err instanceof Error ? err.message : '加载软件列表失败，请稍后重试';
+  } finally {
+    if (!unmounted && reqId === loadRequestId) {
+      loading.value = false;
+    }
   }
+}
+
+onMounted(() => {
+  syncRouteFromHash();
+  window.addEventListener('hashchange', syncRouteFromHash);
+  void loadCatalog();
 });
 
 onBeforeUnmount(() => {
+  unmounted = true;
   window.removeEventListener('hashchange', syncRouteFromHash);
 });
 </script>
@@ -105,16 +127,35 @@ onBeforeUnmount(() => {
   <header class="topbar">
     <div class="container topbar-inner">
       <a href="#/" class="brand" @click.prevent="goHome">
-        <span class="brand-dot" />
+        <span class="brand-dot" aria-hidden="true" />
         <span>{{ catalog?.site.title ?? '自研软件发布中心' }}</span>
       </a>
-      <button type="button" class="btn btn-reward" @click="openManualReward">☕ 友情打赏</button>
+      <button
+        type="button"
+        class="btn btn-reward"
+        :disabled="!catalog"
+        @click="openManualReward"
+      >
+        ☕ 友情打赏
+      </button>
     </div>
   </header>
 
   <main class="container">
-    <div v-if="loadError" class="load-box">{{ loadError }}</div>
-    <div v-else-if="!catalog" class="load-box">正在加载最新软件清单…</div>
+    <div v-if="loadError" class="load-box load-error-box" role="alert">
+      <p class="load-error-text">{{ loadError }}</p>
+      <button
+        type="button"
+        class="btn btn-primary retry-btn"
+        :disabled="loading"
+        @click="loadCatalog"
+      >
+        {{ loading ? '正在重试…' : '重新加载' }}
+      </button>
+    </div>
+    <div v-else-if="!catalog" class="load-box" role="status" aria-live="polite">
+      正在加载最新软件清单…
+    </div>
     <AppDetailView
       v-else-if="currentApp"
       :app="currentApp"
@@ -157,5 +198,22 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   text-align: center;
   color: var(--text-secondary);
+}
+.load-error-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  border-color: var(--border-accent);
+}
+.load-error-text {
+  color: var(--text);
+  font-size: 14px;
+}
+.retry-btn:disabled,
+.btn-reward:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
 }
 </style>

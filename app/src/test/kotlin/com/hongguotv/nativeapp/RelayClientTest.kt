@@ -55,7 +55,7 @@ class RelayClientTest {
                 if (request.method == "DELETE") return MockResponse().setResponseCode(200)
                 sent.countDown()
                 check(complete.await(5, java.util.concurrent.TimeUnit.SECONDS))
-                return MockResponse().setBody("""{"sessionId":"late","hlsUrl":"http://127.0.0.1/video.m3u8"}""")
+                return MockResponse().setBody("""{"sessionId":"late","hlsUrl":"http://127.0.0.1:${server.port}/hls/late/index.m3u8"}""")
             }
         }
         val owner = RelayRequest()
@@ -154,17 +154,18 @@ class RelayClientTest {
 
     @Test
     fun `createSession 返回会话与播放地址`() {
+        val expectedHls = "http://127.0.0.1:${server.port}/hls/abc123/index.m3u8"
         server.enqueue(
             MockResponse().setBody(
                 JSONObject()
                     .put("sessionId", "abc123")
-                    .put("hlsUrl", "http://192.168.1.100:46521/hls/abc123/index.m3u8")
+                    .put("hlsUrl", expectedHls)
                     .toString(),
             ),
         )
         val session = client().createSession("https://cdn/x", "a2V5", "720P")!!
         assertEquals("abc123", session.first)
-        assertEquals("http://192.168.1.100:46521/hls/abc123/index.m3u8", session.second)
+        assertEquals(expectedHls, session.second)
         val recorded = server.takeRequest()
         val body = JSONObject(recorded.body.readUtf8())
         assertEquals("https://cdn/x", body.optString("url"))
@@ -185,7 +186,7 @@ class RelayClientTest {
             MockResponse().setBody(
                 JSONObject()
                     .put("sessionId", "new1")
-                    .put("hlsUrl", "http://192.168.1.100:46521/hls/new1/index.m3u8")
+                    .put("hlsUrl", "http://127.0.0.1:${server.port}/hls/new1/index.m3u8")
                     .toString(),
             ),
         )
@@ -213,5 +214,121 @@ class RelayClientTest {
         store.host = "192.168.1.100:46521"
         assertTrue(RelayStore(context).enabled)
         assertEquals("192.168.1.100:46521", RelayStore(context).host)
+    }
+
+    @Test
+    fun createSessionRejectsSsrfCrossOriginUserinfoAndTraversalHlsUrls() {
+        val client = client()
+        val validHttp = "http://127.0.0.1:${server.port}/hls/s1/index.m3u8"
+        val validHttps = "https://127.0.0.1:${server.port}/hls/s1/index.m3u8"
+        assertEquals(validHttp, client.validateHlsUrl(validHttp))
+        assertEquals(validHttps, client.validateHlsUrl(validHttps))
+
+        val maliciousUrls = listOf(
+            "file:///etc/passwd",
+            "content://com.android.providers/secret",
+            "http://evil.example:${server.port}/hls/s1/index.m3u8",
+            "http://127.0.0.1:${server.port + 1}/hls/s1/index.m3u8",
+            "http://user:pass@127.0.0.1:${server.port}/hls/s1/index.m3u8",
+            "http://127.0.0.1:${server.port}/video.m3u8",
+            "http://127.0.0.1:${server.port}/hls/",
+            "http://127.0.0.1:${server.port}/hls/../secret/index.m3u8",
+            "http://127.0.0.1:${server.port}/hls/a/../b/index.m3u8",
+            "http://127.0.0.1:${server.port}/hls/%2e%2e/secret/index.m3u8",
+        )
+        for (bad in maliciousUrls) {
+            assertNull("Expected invalid hlsUrl to be rejected: $bad", client.validateHlsUrl(bad))
+        }
+
+        // Valid sessionId + rejected hlsUrl must fail creation and trigger async DELETE cleanup.
+        server.enqueue(
+            MockResponse().setBody(
+                JSONObject()
+                    .put("sessionId", "safe_id-1")
+                    .put("hlsUrl", "file:///etc/passwd")
+                    .toString(),
+            ),
+        )
+        server.enqueue(MockResponse().setResponseCode(200))
+        assertNull(client.createSession("https://cdn/x", null, "720P"))
+        assertEquals("POST", server.takeRequest(3, java.util.concurrent.TimeUnit.SECONDS)?.method)
+        val cleanup = requireNotNull(server.takeRequest(3, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals("DELETE", cleanup.method)
+        assertEquals("/session/safe_id-1", cleanup.path)
+    }
+
+    @Test
+    fun invalidSessionIdAnd409BusyIdNeverIssueTraversedPaths() {
+        val client = client()
+        for (bad in listOf("", "../health", "a/b", "id?x=1", "id#frag", "x".repeat(129))) {
+            assertFalse("stop must reject $bad", client.stop(bad))
+            assertFalse("seek must reject $bad", client.seek(bad, 5.0))
+        }
+        assertEquals(0, server.requestCount)
+
+        // 409 with path-traversal busyId must not issue DELETE or retry POST.
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(409)
+                .setBody(JSONObject().put("sessionId", "../health").toString()),
+        )
+        assertNull(client.createSession("https://cdn/x", null, "720P"))
+        assertEquals(1, server.requestCount)
+        assertEquals("/session", server.takeRequest().path)
+
+        // 200 with invalid sessionId must be rejected without issuing DELETE.
+        server.enqueue(
+            MockResponse().setBody(
+                JSONObject()
+                    .put("sessionId", "../evil")
+                    .put("hlsUrl", "http://127.0.0.1:${server.port}/hls/ok/index.m3u8")
+                    .toString(),
+            ),
+        )
+        assertNull(client.createSession("https://cdn/x", null, "720P"))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun temporaryRedirect307DoesNotLeakTokenOrPostBodyToAnotherOrigin() {
+        val attacker = MockWebServer()
+        attacker.start()
+        try {
+            val redirectTarget = "http://127.0.0.1:${attacker.port}/steal"
+            server.enqueue(MockResponse().setResponseCode(307).addHeader("Location", redirectTarget))
+            server.enqueue(MockResponse().setResponseCode(307).addHeader("Location", redirectTarget))
+            val permissiveHttp = OkHttpClient.Builder()
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+            val client = RelayClient(permissiveHttp, "127.0.0.1:${server.port}", "top-secret-token")
+            assertNull(client.health())
+            assertNull(client.createSession("https://cdn/stream", "secretKeyB64", "1080P"))
+            assertEquals(0, attacker.requestCount)
+            assertEquals(2, server.requestCount)
+        } finally {
+            attacker.shutdown()
+        }
+    }
+
+    @Test
+    fun responseBodiesExceeding64KbCapAreRejected() {
+        val client = client()
+        val oversized = """{"ok":true,"pad":"${"a".repeat(65 * 1024)}"}"""
+        // Content-Length oversized body on /health
+        server.enqueue(MockResponse().setBody(oversized))
+        assertNull(client.health())
+        // Chunked oversized body on /health
+        server.enqueue(MockResponse().setChunkedBody(oversized, 4096))
+        assertNull(client.health())
+        // Chunked oversized body on /session
+        val oversizedSession =
+            """{"sessionId":"s1","hlsUrl":"http://127.0.0.1:${server.port}/hls/s1/index.m3u8","pad":"${"b".repeat(65 * 1024)}"}"""
+        server.enqueue(MockResponse().setChunkedBody(oversizedSession, 4096))
+        assertNull(client.createSession("https://cdn/x", null, "720P"))
+        // Valid response under 64 KB cap still succeeds.
+        val validBody = """{"ok":true,"pad":"${"c".repeat(60 * 1024)}"}"""
+        server.enqueue(MockResponse().setChunkedBody(validBody, 4096))
+        assertTrue(client.health()?.optBoolean("ok") == true)
     }
 }

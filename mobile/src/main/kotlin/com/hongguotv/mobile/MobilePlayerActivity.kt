@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -42,6 +43,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.annotation.RequiresApi
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -51,6 +53,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.recyclerview.widget.RecyclerView
@@ -196,6 +199,35 @@ class MobilePlayerActivity : Activity() {
     private var episodeGrid: RecyclerView? = null
     private var commentScope: RequestScope? = null
     private var lastSaved: Pair<String, Long>? = null
+    internal var activeDialog: AlertDialog? = null
+        private set
+    private var pageChangeCallback: ViewPager2.OnPageChangeCallback? = null
+    private var surfaceAttachedPosition = -1
+    private var pausedByAudioFocus = false
+    private var userMutatedSpeed = false
+    private var userMutatedSkip = false
+    private var userMutatedFrameMode = false
+    private var initialPrefsLoaded = false
+
+    private val hideHudRunnable = Runnable {
+        if (!destroyed && ::gestureHud.isInitialized) {
+            gestureHud.visibility = View.GONE
+        }
+    }
+
+    private val hideSwipeHintRunnable = Runnable {
+        if (!destroyed && ::swipeHintPill.isInitialized) {
+            swipeHintPill.animate()
+                .alpha(0f)
+                .setDuration(350L)
+                .withEndAction {
+                    if (!destroyed && ::swipeHintPill.isInitialized) {
+                        swipeHintPill.visibility = View.GONE
+                    }
+                }
+                .start()
+        }
+    }
 
     /** 投屏的多个同步 POST 共用一次取消，调用返回响应头后仍可中断正文读取。 */
     private class CastScope {
@@ -263,9 +295,10 @@ class MobilePlayerActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        MobileStyle.setupEdgeToEdge(this, darkNavBar = false)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         runtime = MobileRuntime.get(this)
+        MobileStyle.isDark = runtime.prefs.darkTheme
+        MobileStyle.setupEdgeToEdge(this, darkSurface = true, transparentNavBar = true)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         seekPreview = MobileSeekPreview(runtime.http)
         prefetcher = MobileEpisodePrefetcher(runtime.repository, runtime.http)
 
@@ -301,7 +334,25 @@ class MobilePlayerActivity : Activity() {
             }
             val settings = runtime.prefs.seriesOverride(series.id)
             main.post {
-                if (destroyed || isFinishing) return@post
+                if (destroyed || isFinishing || isDestroyed) return@post
+                initialPrefsLoaded = true
+                // 单剧覆写只要用户未显式改动，即使提前滑集或起播也必须生效，防止被竞态吞掉。
+                if (!userMutatedSpeed) {
+                    activeSpeed = settings?.speed ?: 1f
+                    speedBtn.text = PlaybackSpeed.label(activeSpeed)
+                    if (!longPressSpeedActive) {
+                        player?.playbackParameters = PlaybackParameters(activeSpeed)
+                    }
+                }
+                if (!userMutatedSkip) {
+                    introSeconds = settings?.skipIntroSeconds ?: runtime.prefs.defaultSkipIntroSeconds
+                    outroSeconds = settings?.skipOutroSeconds ?: runtime.prefs.defaultSkipOutroSeconds
+                }
+                if (!userMutatedFrameMode) {
+                    activeFrameMode = settings?.frameMode ?: runtime.prefs.defaultFrameMode
+                    frameModeBtn.text = activeFrameMode.shortLabel
+                    playerView.applyFrameMode(activeFrameMode)
+                }
                 if (detailGeneration == 0L && requestedEpisodeId == null && !pendingSelection) {
                     if (!intent.hasExtra("episode_index")) episodeIndex = saved?.episodeIndex ?: episodeIndex
                     if (!intent.hasExtra("position_ms") && saved?.episodeIndex == episodeIndex) initialPositionMs = saved.positionMs
@@ -309,15 +360,8 @@ class MobilePlayerActivity : Activity() {
                     pendingPositionMs = initialPositionMs
                     updatePagerEpisodeCount(maxOf(episodeIndex + 1, episodePagerCount))
                     selectPage(episodeIndex)
-                    activeSpeed = settings?.speed ?: 1f
-                    speedBtn.text = PlaybackSpeed.label(activeSpeed)
-                    introSeconds = settings?.skipIntroSeconds ?: runtime.prefs.defaultSkipIntroSeconds
-                    outroSeconds = settings?.skipOutroSeconds ?: runtime.prefs.defaultSkipOutroSeconds
-                    activeFrameMode = settings?.frameMode ?: runtime.prefs.defaultFrameMode
-                    frameModeBtn.text = activeFrameMode.shortLabel
-                    playerView.applyFrameMode(activeFrameMode)
                 }
-                if (detailGeneration == 0L) loadDetailAndPlay()
+                if (detailGeneration == 0L && canPlay) loadDetailAndPlay()
             }
         }
     }
@@ -344,6 +388,16 @@ class MobilePlayerActivity : Activity() {
     /** 目录可能在暂停期间到达。只在真正恢复时处理校正，不改变用户意图。 */
     private fun continuePlayback() {
         if (!canPlay) return
+        val existing = player
+        if (existing != null) {
+            pausedByAudioFocus = false
+            updatePlayPauseUi(true)
+            existing.playWhenReady = true
+            if (!firstFrame || existing.playbackState == Player.STATE_BUFFERING) startWaiting()
+            updateTicker()
+            updatePipParams()
+            return
+        }
         updatePlayPauseUi(true)
         loadingBox.visibility = View.VISIBLE
         if (correctFromDirectory()) return
@@ -365,7 +419,7 @@ class MobilePlayerActivity : Activity() {
             attachOpenedStream(stream, id, ++playGeneration)
         } else if (id == null) {
             startWaiting()
-            if (detailScope == null && detailGeneration > 0L) loadDetailAndPlay()
+            if (detailScope == null && (detailGeneration > 0L || initialPrefsLoaded)) loadDetailAndPlay()
         }
     }
 
@@ -395,6 +449,7 @@ class MobilePlayerActivity : Activity() {
         }
         if (player == null && openedStream == null && inFlightOpen == null && activePlayScope == null) {
             cancelSideRequests()
+            updatePipParams()
             return
         }
         saveCurrentProgress()
@@ -409,7 +464,7 @@ class MobilePlayerActivity : Activity() {
     }
 
     override fun onPause() {
-        if (Build.VERSION.SDK_INT < 24 || !isInPictureInPictureMode) pausePlayback()
+        if (!isInPipMode()) pausePlayback()
         super.onPause()
     }
 
@@ -418,13 +473,31 @@ class MobilePlayerActivity : Activity() {
         super.onStop()
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean) {
-        super.onPictureInPictureModeChanged(isInPictureInPictureMode)
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        }
+        handlePipModeChanged(isInPictureInPictureMode)
+    }
+
+    internal fun handlePipModeChanged(isInPictureInPictureMode: Boolean) {
         if (destroyed || !::controlsOverlay.isInitialized) return
+        if (isInPictureInPictureMode) {
+            dismissActiveDialog()
+        }
         controlsOverlay.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
         episodePager.isUserInputEnabled = !isInPictureInPictureMode && !locked
         if (isInPictureInPictureMode) resumePlayback() else renderControlsVisibility()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= 10 && ::seekPreview.isInitialized) {
+            seekPreview.trimMemory()
+        }
     }
 
     override fun onDestroy() {
@@ -432,9 +505,20 @@ class MobilePlayerActivity : Activity() {
         detailGeneration++
         detailScope?.cancel()
         commentScope?.cancel()
+        dismissActiveDialog()
+        main.removeCallbacks(hideHudRunnable)
+        main.removeCallbacks(hideSwipeHintRunnable)
+        if (::swipeHintPill.isInitialized) {
+            swipeHintPill.animate().cancel()
+        }
         saveCurrentProgress()
         prefetcher.cancelAndClear()
         releasePlayer()
+        if (::episodePager.isInitialized) {
+            pageChangeCallback?.let { episodePager.unregisterOnPageChangeCallback(it) }
+            pageChangeCallback = null
+            episodePager.adapter = null
+        }
         seekPreview.destroy()
         playbackExecutor.shutdownNow()
         auxExecutor.shutdownNow()
@@ -452,6 +536,9 @@ class MobilePlayerActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
             applyFrameMode(activeFrameMode)
+            addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+                if (l != ol || t != ot || r != or || b != ob) updatePipParams()
+            }
         }
         danmakuView = MobileDanmakuView(this).apply {
             setDanmakuEnabled(runtime.prefs.danmakuEnabled)
@@ -478,7 +565,7 @@ class MobilePlayerActivity : Activity() {
                 setCurrentItem(episodeIndex, false)
                 suppressPagerCallback = false
             }
-            registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+            val callback = object : ViewPager2.OnPageChangeCallback() {
                 override fun onPageSelected(position: Int) {
                     if (suppressPagerCallback || position != episodePager.currentItem) return
                     if (position != episodeIndex) {
@@ -487,7 +574,9 @@ class MobilePlayerActivity : Activity() {
                         attachPlayerSurfaceToPage(position)
                     }
                 }
-            })
+            }
+            pageChangeCallback = callback
+            registerOnPageChangeCallback(callback)
         }
         rootFrame.addView(episodePager)
 
@@ -778,7 +867,7 @@ class MobilePlayerActivity : Activity() {
         errorDescText = TextView(this).apply {
             textSize = 12.5f
             gravity = Gravity.CENTER
-            setTextColor(MobileStyle.textSecondary)
+            setTextColor(MobileStyle.overlayTextSecondary)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -806,6 +895,13 @@ class MobilePlayerActivity : Activity() {
             showQualityAndEffectsDialog()
         }.apply {
             textSize = 12.5f
+            setTextColor(Color.WHITE)
+            background = MobileStyle.roundedBg(
+                MobileStyle.overlayBgSurface,
+                10,
+                this@MobilePlayerActivity,
+                MobileStyle.overlayBorder,
+            )
             setPadding(dp(12), dp(7), dp(12), dp(7))
         })
         errorBox.addView(errBtns)
@@ -830,7 +926,12 @@ class MobilePlayerActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             visibility = View.GONE
-            background = MobileStyle.roundedBg(0xE0141822.toInt(), 10, this@MobilePlayerActivity, MobileStyle.border)
+            background = MobileStyle.roundedBg(
+                0xE0141822.toInt(),
+                10,
+                this@MobilePlayerActivity,
+                MobileStyle.overlayBorder,
+            )
             setPadding(dp(6), dp(6), dp(6), dp(6))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -867,7 +968,8 @@ class MobilePlayerActivity : Activity() {
             ).apply { bottomMargin = dp(110) }
         }
         rootFrame.addView(swipeHintPill)
-        main.postDelayed({ swipeHintPill.animate().alpha(0f).setDuration(350L).withEndAction { swipeHintPill.visibility = View.GONE }.start() }, 2200L)
+        main.removeCallbacks(hideSwipeHintRunnable)
+        main.postDelayed(hideSwipeHintRunnable, 2200L)
 
     }
 
@@ -922,11 +1024,26 @@ class MobilePlayerActivity : Activity() {
         override fun onBindViewHolder(holder: EpisodePageHolder, position: Int) {
             runtime.images.load(holder.posterBg, series.cover, 720, 1280)
             holder.watermark.text = "${series.title} · 第 ${position + 1} 集"
-            holder.watermark.visibility = if (position == episodeIndex && player?.isPlaying == true) View.GONE else View.VISIBLE
+            holder.watermark.visibility = if (position == episodeIndex && firstFrame) View.GONE else View.VISIBLE
             if (position == episodeIndex) {
-                attachViewToSlot(playerView, holder.playerSlot)
-                attachViewToSlot(danmakuView, holder.playerSlot)
+                bindSurfaceToHolder(holder, position)
             } else {
+                if (playerView.parent === holder.playerSlot) {
+                    if (playerView.player != null) playerView.player = null
+                    surfaceAttachedPosition = -1
+                }
+                holder.playerSlot.removeAllViews()
+            }
+        }
+
+        override fun onViewRecycled(holder: EpisodePageHolder) {
+            super.onViewRecycled(holder)
+            runtime.images.clear(holder.posterBg)
+            if (destroyed || holder.bindingAdapterPosition != episodeIndex) {
+                if (playerView.parent === holder.playerSlot) {
+                    if (playerView.player != null) playerView.player = null
+                    surfaceAttachedPosition = -1
+                }
                 holder.playerSlot.removeAllViews()
             }
         }
@@ -935,25 +1052,53 @@ class MobilePlayerActivity : Activity() {
     private fun attachViewToSlot(view: View, slot: FrameLayout) {
         val currentParent = view.parent as? ViewGroup
         if (currentParent === slot) return
+        val reboundPlayer = if (view === playerView) playerView.player else null
+        if (reboundPlayer != null) playerView.player = null
         currentParent?.removeView(view)
         slot.addView(
             view,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
         )
+        if (reboundPlayer != null && reboundPlayer === player) {
+            playerView.player = reboundPlayer
+        }
+    }
+
+    private fun bindSurfaceToHolder(holder: EpisodePageHolder, position: Int) {
+        if (destroyed || position != episodeIndex) return
+        attachViewToSlot(playerView, holder.playerSlot)
+        attachViewToSlot(danmakuView, holder.playerSlot)
+        surfaceAttachedPosition = position
+        holder.watermark.visibility = if (firstFrame) View.GONE else View.VISIBLE
+        val active = player
+        if (active != null && playerView.player !== active) {
+            playerView.player = active
+        }
+    }
+
+    private fun syncCurrentPageWatermark() {
+        val rv = episodePager.getChildAt(0) as? RecyclerView ?: return
+        val holder = rv.findViewHolderForAdapterPosition(episodeIndex) as? EpisodePageHolder ?: return
+        holder.watermark.visibility = if (firstFrame) View.GONE else View.VISIBLE
     }
 
     private fun attachPlayerSurfaceToPage(position: Int) {
         val rv = episodePager.getChildAt(0) as? RecyclerView ?: return
         val holder = rv.findViewHolderForAdapterPosition(position) as? EpisodePageHolder
         if (holder != null) {
-            attachViewToSlot(playerView, holder.playerSlot)
-            attachViewToSlot(danmakuView, holder.playerSlot)
+            bindSurfaceToHolder(holder, position)
         } else {
+            // 跳集时目标页尚未布局完成，先在未绑定播放器时脱离旧页，杜绝活体 TextureView 迁移竞态。
+            if (surfaceAttachedPosition != position) {
+                if (playerView.player != null) playerView.player = null
+                (playerView.parent as? ViewGroup)?.removeView(playerView)
+                (danmakuView.parent as? ViewGroup)?.removeView(danmakuView)
+                surfaceAttachedPosition = -1
+            }
             rv.post {
                 if (destroyed || position != episodeIndex) return@post
                 val retryHolder = rv.findViewHolderForAdapterPosition(episodeIndex) as? EpisodePageHolder ?: return@post
-                attachViewToSlot(playerView, retryHolder.playerSlot)
-                attachViewToSlot(danmakuView, retryHolder.playerSlot)
+                bindSurfaceToHolder(retryHolder, episodeIndex)
             }
         }
     }
@@ -984,8 +1129,9 @@ class MobilePlayerActivity : Activity() {
                 if (!locked && !horizontalSeeking) {
                     longPressSpeedActive = true
                     episodePager.isUserInputEnabled = false
-                    player?.playbackParameters = PlaybackParameters(2.0f)
-                    showHud("2.0× 快放中（松手恢复）", sticky = true)
+                    val boostSpeed = maxOf(2.0f, activeSpeed)
+                    player?.playbackParameters = PlaybackParameters(boostSpeed)
+                    showHud("${PlaybackSpeed.label(boostSpeed)} 快放中（松手恢复）", sticky = true)
                 }
             }
         })
@@ -1030,6 +1176,7 @@ class MobilePlayerActivity : Activity() {
                     val dy = ev.y - downY
                     if (!horizontalSeeking && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.4f) {
                         horizontalSeeking = true
+                        userScrubbing = true
                         val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
                         episodePager.dispatchTouchEvent(cancel)
                         cancel.recycle()
@@ -1040,6 +1187,11 @@ class MobilePlayerActivity : Activity() {
                         if (dur <= 0) return true
                         val deltaMs = (dx / w * minOf(dur, 120_000L)).toLong()
                         targetSeekMs = (baseProgressMs + deltaMs).coerceIn(0L, dur)
+                        val durSec = (dur / 1000L).toInt().coerceAtLeast(1)
+                        val targetSec = (targetSeekMs / 1000L).toInt().coerceIn(0, durSec)
+                        seekBar.max = durSec
+                        seekBar.progress = targetSec
+                        timeLabel.text = "${formatTime(targetSeekMs)} / ${formatTime(dur)}"
                         showSeekPreviewAt(targetSeekMs)
                         if (lastSeekSecond != targetSeekMs / 1000L) {
                             lastSeekSecond = targetSeekMs / 1000L
@@ -1060,13 +1212,15 @@ class MobilePlayerActivity : Activity() {
                         longPressSpeedActive = false
                         episodePager.isUserInputEnabled = !locked
                         player?.playbackParameters = PlaybackParameters(activeSpeed)
-                        gestureHud.visibility = View.GONE
+                        hideHudImmediately()
                     }
                     if (horizontalSeeking) {
                         horizontalSeeking = false
+                        userScrubbing = false
+                        lastTime = -1L
                         if (ev.actionMasked == MotionEvent.ACTION_UP && (player?.duration ?: 0L) > 0) player?.seekTo(targetSeekMs)
                         hidePreview()
-                        main.postDelayed({ gestureHud.visibility = View.GONE }, 700L)
+                        scheduleHideHud(700L)
                         return true
                     }
                     return super.dispatchTouchEvent(ev)
@@ -1304,12 +1458,13 @@ class MobilePlayerActivity : Activity() {
         if (target > oldCount) {
             episodeAdapter.notifyItemRangeInserted(oldCount, target - oldCount)
         } else {
-            episodeAdapter.notifyDataSetChanged()
+            episodeAdapter.notifyItemRangeRemoved(target, oldCount - target)
             if (episodeIndex in 0 until target) {
                 suppressPagerCallback = true
                 episodePager.setCurrentItem(episodeIndex, false)
                 suppressPagerCallback = false
             }
+            attachPlayerSurfaceToPage(episodeIndex)
         }
     }
 
@@ -1505,10 +1660,14 @@ class MobilePlayerActivity : Activity() {
                     recovery.markStarted()
                     if (exo.playbackState == Player.STATE_BUFFERING) startWaiting()
                     loadingBox.visibility = View.GONE
-                    val rv = episodePager.getChildAt(0) as? RecyclerView
-                    (rv?.findViewHolderForAdapterPosition(episodeIndex) as? EpisodePageHolder)?.watermark?.visibility = View.GONE
+                    syncCurrentPageWatermark()
                     updateTicker()
+                    updatePipParams()
                     if (!pausedByLifecycle) loadDanmaku(epId)
+                }
+
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (current()) updatePipParams()
                 }
 
                 override fun onPlaybackStateChanged(state: Int) {
@@ -1539,18 +1698,55 @@ class MobilePlayerActivity : Activity() {
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (!current()) return
-                    updatePlayPauseUi(canPlay && exo.playbackState != Player.STATE_ENDED)
+                    updatePlayPauseUi(canPlay && !pausedByAudioFocus && exo.playbackState != Player.STATE_ENDED)
                     updateTicker()
+                    updatePipParams()
+                }
+
+                override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                    if (!current() || pausedByLifecycle) return
+                    val suppressedByFocus =
+                        playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+                    pausedByAudioFocus = suppressedByFocus
+                    if (suppressedByFocus) {
+                        stopWaiting()
+                        saveCurrentProgress()
+                        updatePlayPauseUi(false)
+                        updateTicker()
+                        updatePipParams()
+                    } else if (wantsPlay && exo.playWhenReady) {
+                        updatePlayPauseUi(exo.playbackState != Player.STATE_ENDED)
+                        if (!firstFrame || exo.playbackState == Player.STATE_BUFFERING) startWaiting()
+                        updateTicker()
+                        updatePipParams()
+                    }
                 }
 
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                     if (!current() || pausedByLifecycle) return
                     if (!playWhenReady && exo.playerError == null && reportedError == null) {
-                        // 耳机拔出或音频焦点丢失同样需要断流，避开播放器事件分发栈。
+                        if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+                            // 音频焦点丢失采用暂停/恢复保留 ExoPlayer 实例，不销毁解码器。
+                            pausedByAudioFocus = true
+                            wantsPlay = false
+                            stopWaiting()
+                            saveCurrentProgress()
+                            updatePlayPauseUi(false)
+                            updateTicker()
+                            updatePipParams()
+                            return
+                        }
+                        // 耳机拔出或外部停止需要断流，避开播放器事件分发栈。
                         wantsPlay = false
                         main.post { if (current() && !wantsPlay) suspendPlayback() }
-                    } else if (playWhenReady && canPlay &&
-                        (!firstFrame || exo.playbackState == Player.STATE_BUFFERING)) startWaiting()
+                    } else if (playWhenReady) {
+                        pausedByAudioFocus = false
+                        wantsPlay = true
+                        updatePlayPauseUi(canPlay && exo.playbackState != Player.STATE_ENDED)
+                        if (canPlay && (!firstFrame || exo.playbackState == Player.STATE_BUFFERING)) startWaiting()
+                        updateTicker()
+                        updatePipParams()
+                    }
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
@@ -1571,7 +1767,10 @@ class MobilePlayerActivity : Activity() {
             })
             listener = events
             exo.addListener(events)
-            playerView.player = exo
+            attachPlayerSurfaceToPage(episodeIndex)
+            if (surfaceAttachedPosition == episodeIndex) {
+                playerView.player = exo
+            }
             exo.setMediaSource(factory.createMediaSource(item))
             currentAttachedEpisodeId = epId
             exo.playbackParameters = PlaybackParameters(activeSpeed)
@@ -1743,7 +1942,10 @@ class MobilePlayerActivity : Activity() {
         stopWaiting()
         main.removeCallbacks(progressTicker)
         firstFrame = false
+        pausedByAudioFocus = false
+        userScrubbing = false
         if (::playerView.isInitialized) playerView.setBackgroundColor(Color.TRANSPARENT)
+        if (::episodePager.isInitialized) syncCurrentPageWatermark()
         prefetchStarted = false
         currentAttachedEpisodeId = null
         decoderName = null
@@ -1773,6 +1975,7 @@ class MobilePlayerActivity : Activity() {
         }
         val elapsed = SystemClock.elapsedRealtime() - start
         if (elapsed > 200) android.util.Log.w("MobilePlayer", "播放器释放耗时 ${elapsed}ms")
+        updatePipParams()
     }
 
     private fun checkSkipOutro(posMs: Long, durMs: Long) {
@@ -1859,10 +2062,44 @@ class MobilePlayerActivity : Activity() {
         }
     }
 
+    private fun isInPipMode(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+
+    private fun dismissActiveDialog() {
+        val current = activeDialog
+        activeDialog = null
+        if (current != null && current.isShowing) {
+            runCatching { current.dismiss() }
+        }
+    }
+
+    private fun showTrackedDialog(
+        builder: AlertDialog.Builder,
+        onDismiss: (() -> Unit)? = null,
+    ): AlertDialog? {
+        if (destroyed || isFinishing || isDestroyed || isInPipMode()) return null
+        dismissActiveDialog()
+        val dialog = MobileStyle.showDialog(builder)
+        activeDialog = dialog
+        dialog.setOnDismissListener {
+            if (activeDialog === dialog) activeDialog = null
+            onDismiss?.invoke()
+        }
+        return dialog
+    }
+
+    private fun currentEpisodeIdOrNull(): String? =
+        detail?.episodes?.getOrNull(episodeIndex)
+            ?: requestedEpisodeId
+            ?: intentFirstEpisodeId?.takeIf { episodeIndex == 0 }
+
     private fun showEpisodesDialog() {
-        val d = detail ?: return
+        val d = detail
+        if (d == null) {
+            Toast.makeText(this, "正在加载剧集目录…", Toast.LENGTH_SHORT).show()
+            return
+        }
         val dp = { v: Int -> MobileStyle.dp(this, v) }
-        var dialog: AlertDialog? = null
         val cols = if (resources.configuration.smallestScreenWidthDp >= 600) 8 else 5
         val grid = RecyclerView(this).apply {
             layoutManager = GridLayoutManager(context, cols)
@@ -1890,7 +2127,7 @@ class MobilePlayerActivity : Activity() {
                         background = if (selected) MobileStyle.coralGradientBg(8, context)
                             else MobileStyle.roundedBg(MobileStyle.bgSurface, 8, context, MobileStyle.border)
                         setOnClickListener {
-                            dialog?.dismiss()
+                            dismissActiveDialog()
                             playEpisode(position, 0L)
                         }
                     }
@@ -1899,21 +2136,23 @@ class MobilePlayerActivity : Activity() {
             scrollToPosition(episodeIndex)
         }
         episodeGrid = grid
-        dialog = MobileStyle.showDialog(
-            AlertDialog.Builder(this)
-                .setOnDismissListener { if (episodeGrid === grid) episodeGrid = null }
+        val shown = showTrackedDialog(
+            MobileStyle.dialogBuilder(this)
                 .setTitle("选集（共 ${d.episodes.size} 集）")
                 .setView(grid)
                 .setNegativeButton("关闭", null),
+            onDismiss = { if (episodeGrid === grid) episodeGrid = null },
         )
+        if (shown == null && episodeGrid === grid) episodeGrid = null
     }
 
     private fun showSpeedPickerDialog() {
         val speeds = PlaybackSpeed.options
-        MobileStyle.showDialog(
-            AlertDialog.Builder(this)
+        showTrackedDialog(
+            MobileStyle.dialogBuilder(this)
                 .setTitle("选择播放倍速（仅本剧记忆）")
                 .setItems(speeds.map { PlaybackSpeed.label(it) }.toTypedArray()) { _, i ->
+                    userMutatedSpeed = true
                     activeSpeed = speeds[i]
                     speedBtn.text = PlaybackSpeed.label(activeSpeed)
                     player?.playbackParameters = PlaybackParameters(activeSpeed)
@@ -1971,8 +2210,8 @@ class MobilePlayerActivity : Activity() {
             Toast.makeText(this, "当前暂无可切换的清晰度", Toast.LENGTH_SHORT).show()
             return
         }
-        MobileStyle.showDialog(
-            AlertDialog.Builder(this)
+        showTrackedDialog(
+            MobileStyle.dialogBuilder(this)
                 .setTitle("选择清晰度（当前偏好 ${runtime.prefs.preferredQuality}P）")
                 .setItems(opts.map { it.first }.toTypedArray()) { _, i -> opts[i].second() }
                 .setNegativeButton("关闭", null),
@@ -2005,14 +2244,15 @@ class MobilePlayerActivity : Activity() {
             val cur = runtime.prefs.seriesOverride(series.id)
             val skipOpts = MobilePrefsStore.skipOptions
             val labels = skipOpts.map { if (it == 0) "不跳过" else "跳过 ${it}s" }.toTypedArray()
-            MobileStyle.showDialog(
-                AlertDialog.Builder(this)
+            showTrackedDialog(
+                MobileStyle.dialogBuilder(this)
                     .setTitle("设置本剧片头跳过")
                     .setItems(labels) { _, i ->
-                        MobileStyle.showDialog(
-                            AlertDialog.Builder(this)
+                        showTrackedDialog(
+                            MobileStyle.dialogBuilder(this)
                                 .setTitle("设置本剧片尾跳过")
                                 .setItems(labels) { _, o ->
+                                    userMutatedSkip = true
                                     runtime.prefs.saveSeriesOverride(
                                         series.id,
                                         (cur ?: MobileSeriesOverride()).copy(
@@ -2032,14 +2272,18 @@ class MobilePlayerActivity : Activity() {
         })
         opts += ("系列季与关联推荐" to { showRelatedDialog() })
         opts += ("添加当前时刻场景书签" to {
-            val epId = detail?.episodes?.getOrNull(episodeIndex) ?: return@to
+            val epId = currentEpisodeIdOrNull()
+            if (epId.isNullOrBlank()) {
+                Toast.makeText(this, "正在加载剧集目录…", Toast.LENGTH_SHORT).show()
+                return@to
+            }
             val pos = (player?.currentPosition ?: pendingPositionMs).coerceAtLeast(0L)
             runtime.prefs.addBookmark(MobileBookmark(series, episodeIndex, epId, pos, System.currentTimeMillis()))
             Toast.makeText(this, "已打标第 ${episodeIndex + 1} 集 ${formatTime(pos)} 精彩瞬间", Toast.LENGTH_SHORT).show()
         })
 
-        MobileStyle.showDialog(
-            AlertDialog.Builder(this)
+        showTrackedDialog(
+            MobileStyle.dialogBuilder(this)
                 .setTitle("画质与视听增强")
                 .setItems(opts.map { it.first }.toTypedArray()) { _, i -> opts[i].second() }
                 .setNegativeButton("关闭", null),
@@ -2047,18 +2291,18 @@ class MobilePlayerActivity : Activity() {
     }
 
     private fun currentPage(ticket: Long) = !destroyed && !isFinishing && !isDestroyed &&
-        !pausedByLifecycle && playGeneration == ticket
+        !pausedByLifecycle && !isInPipMode() && playGeneration == ticket
 
     private fun showCommentsDialog() {
         val ticket = playGeneration
-        val epId = detail?.episodes?.getOrNull(episodeIndex) ?: return
+        val epId = currentEpisodeIdOrNull()
         val enabled = !runtime.prefs.danmakuEnabled
         val options = arrayOf(
             if (runtime.prefs.danmakuEnabled) "关闭实时弹幕" else "开启实时弹幕",
             "查看本剧精选评论与热议",
         )
-        MobileStyle.showDialog(
-            AlertDialog.Builder(this)
+        showTrackedDialog(
+            MobileStyle.dialogBuilder(this)
                 .setTitle("评论与弹幕")
                 .setItems(options) { _, which ->
                     if (which == 0) {
@@ -2073,7 +2317,11 @@ class MobilePlayerActivity : Activity() {
                         }
                         Toast.makeText(this, if (enabled) "弹幕已开启" else "弹幕已关闭", Toast.LENGTH_SHORT).show()
                     } else {
-                        if (!currentPage(ticket) || requestedEpisodeId != epId) return@setItems
+                        if (epId.isNullOrBlank()) {
+                            Toast.makeText(this, "正在加载剧集目录…", Toast.LENGTH_SHORT).show()
+                            return@setItems
+                        }
+                        if (!currentPage(ticket) || (requestedEpisodeId != null && requestedEpisodeId != epId)) return@setItems
                         hotScope?.cancel()
                         val scope = RequestScope().also { hotScope = it }
                         Toast.makeText(this, "正在读取热门剧评…", Toast.LENGTH_SHORT).show()
@@ -2121,7 +2369,9 @@ class MobilePlayerActivity : Activity() {
                                     val commentCount = (json.optJSONObject("reviews")?.optJSONArray("items")?.length() ?: 0) +
                                         (json.optJSONObject("comments")?.optJSONArray("items")?.length() ?: 0)
                                     main.post {
-                                        if (!currentPage(ticket) || hotScope !== scope || requestedEpisodeId != epId) return@post
+                                        if (!currentPage(ticket) || hotScope !== scope ||
+                                            (requestedEpisodeId != null && requestedEpisodeId != epId)
+                                        ) return@post
                                         hotScope = null
                                         val tv = TextView(this).apply {
                                             text = if (lines.isEmpty()) "暂无公开热评" else lines.joinToString("\n\n")
@@ -2135,8 +2385,8 @@ class MobilePlayerActivity : Activity() {
                                                 MobileStyle.dp(this@MobilePlayerActivity, 12),
                                             )
                                         }
-                                        MobileStyle.showDialog(
-                                            AlertDialog.Builder(this)
+                                        showTrackedDialog(
+                                            MobileStyle.dialogBuilder(this)
                                                 .setTitle("热门剧评（${commentCount}）")
                                                 .setView(ScrollView(this).apply { addView(tv) })
                                                 .setPositiveButton("关闭", null),
@@ -2145,7 +2395,9 @@ class MobilePlayerActivity : Activity() {
                                 }
                                 .onFailure { err ->
                                     main.post {
-                                        if (!currentPage(ticket) || hotScope !== scope || requestedEpisodeId != epId) return@post
+                                        if (!currentPage(ticket) || hotScope !== scope ||
+                                            (requestedEpisodeId != null && requestedEpisodeId != epId)
+                                        ) return@post
                                         hotScope = null
                                         Toast.makeText(this, err.message ?: "读取失败", Toast.LENGTH_SHORT).show()
                                     }
@@ -2196,8 +2448,8 @@ class MobilePlayerActivity : Activity() {
                 "${work.series.title}（${work.label}）"
             }
         }.toTypedArray()
-        MobileStyle.showDialog(
-            AlertDialog.Builder(this)
+        showTrackedDialog(
+            MobileStyle.dialogBuilder(this)
                 .setTitle("系列季与关联推荐")
                 .setItems(labels) { _, idx ->
                     val work = list[idx]
@@ -2251,23 +2503,51 @@ class MobilePlayerActivity : Activity() {
         }
     }
 
-    private fun enterPipMode() {
-        if (Build.VERSION.SDK_INT < 26 || !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
-            Toast.makeText(this, "当前设备不支持画中画", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val size = player?.videoSize
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun buildPipParams(autoEnter: Boolean): PictureInPictureParams {
         val params = PictureInPictureParams.Builder()
+        val size = player?.videoSize
         if (size != null && size.width > 0 && size.height > 0) {
             val ratio = (size.width * size.pixelWidthHeightRatio / size.height).coerceIn(0.42f, 2.38f)
             params.setAspectRatio(Rational((ratio * 1000).toInt(), 1000))
         }
-        if (!runCatching { enterPictureInPictureMode(params.build()) }.getOrDefault(false)) {
+        if (::playerView.isInitialized && playerView.width > 0 && playerView.height > 0) {
+            val sourceRect = Rect()
+            if (playerView.getGlobalVisibleRect(sourceRect) && !sourceRect.isEmpty) {
+                params.setSourceRectHint(sourceRect)
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (autoEnter) {
+                params.setAutoEnterEnabled(true)
+            } else {
+                params.setAutoEnterEnabled(false)
+            }
+        }
+        return params.build()
+    }
+
+    private fun updatePipParams() {
+        if (destroyed || isFinishing || isDestroyed) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        val autoEnter = canPlay && player?.isPlaying == true && !pausedByAudioFocus
+        runCatching { setPictureInPictureParams(buildPipParams(autoEnter)) }
+    }
+
+    private fun enterPipMode() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            Toast.makeText(this, "当前设备不支持画中画", Toast.LENGTH_SHORT).show()
+            return
+        }
+        dismissActiveDialog()
+        if (!runCatching { enterPictureInPictureMode(buildPipParams(autoEnter = true)) }.getOrDefault(false)) {
             Toast.makeText(this, "暂时无法进入画中画", Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun applyAndSaveFrameMode(mode: VideoFrameMode, asDefault: Boolean = false) {
+        userMutatedFrameMode = true
         activeFrameMode = mode
         if (::frameModeBtn.isInitialized) frameModeBtn.text = mode.shortLabel
         if (::playerView.isInitialized) playerView.applyFrameMode(mode)
@@ -2291,8 +2571,8 @@ class MobilePlayerActivity : Activity() {
             val cur = if (mode == activeFrameMode) " [当前]" else ""
             "${mode.label}$cur — ${mode.description}"
         }.toTypedArray()
-        MobileStyle.showDialog(
-            AlertDialog.Builder(this)
+        showTrackedDialog(
+            MobileStyle.dialogBuilder(this)
                 .setTitle("视频铺设类型")
                 .setItems(labels) { _, idx ->
                     applyAndSaveFrameMode(modes[idx], asDefault = false)
@@ -2370,10 +2650,21 @@ class MobilePlayerActivity : Activity() {
         runtime.account.uploadProgress(item, epId, index, pos, dur, detail?.episodes?.size ?: 0)
     }
 
+    private fun scheduleHideHud(delayMs: Long) {
+        main.removeCallbacks(hideHudRunnable)
+        main.postDelayed(hideHudRunnable, delayMs)
+    }
+
+    private fun hideHudImmediately() {
+        main.removeCallbacks(hideHudRunnable)
+        if (::gestureHud.isInitialized) gestureHud.visibility = View.GONE
+    }
+
     private fun showHud(msg: String, sticky: Boolean = false) {
+        main.removeCallbacks(hideHudRunnable)
         gestureHud.text = msg
         gestureHud.visibility = View.VISIBLE
-        if (!sticky) main.postDelayed({ gestureHud.visibility = View.GONE }, 900L)
+        if (!sticky) scheduleHideHud(900L)
     }
 
     private fun formatTime(ms: Long): String {

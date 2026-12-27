@@ -2,6 +2,8 @@
 package com.hongguotv.mobile
 
 import com.hongguotv.core.ReservationPage
+import com.hongguotv.core.ReservationSuppressionGuard
+import com.hongguotv.core.normalizeReservationKey
 import android.os.Handler
 import android.os.Looper
 import com.hongguotv.core.AccountCredentials
@@ -75,8 +77,15 @@ internal class MobileAccountManager(
     private var online = ReservationStream()
     private var pending = ReservationStream()
     private val pendingReserveIds = mutableSetOf<String>()
+    private val pendingFavoriteIds = mutableSetOf<String>()
     private val acceptedReservations = LinkedHashMap<String, CloudReservation>()
-    private val recentUnreservedUntil = mutableMapOf<String, Long>()
+    internal var clockMs: () -> Long = { System.currentTimeMillis() }
+    internal var reserveReadbackDelayMs: Long = 750L
+    internal var unreserveReadbackDelayMs: Long = 750L
+    internal val reservationGuard = ReservationSuppressionGuard(
+        ttlMs = 15_000L,
+        clockMs = { clockMs() },
+    )
     private val uploads = Executors.newSingleThreadExecutor { Thread(it, "hg-mobile-progress").apply { isDaemon = true } }
     private val latest = object : LinkedHashMap<String, CloudProgress>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CloudProgress>?) = size > 120
@@ -88,10 +97,60 @@ internal class MobileAccountManager(
         val more: Boolean = true,
     ) {
         fun accept(page: ReservationPage, append: Boolean) = ReservationStream(
-            ((if (append) rows else emptyList()) + page.rows).distinctBy { it.series.id },
+            ((if (append) rows else emptyList()) + page.rows).distinctBy { normalizeReservationKey(it.series.id) },
             (if (append) offset else 0) + page.rows.size,
             page.hasMore && page.rows.isNotEmpty(),
         )
+
+        /** 局部合并最新第 0 页结果，保留已翻出的 31+ 后续分页条目，避免预约或取消预约后截断列表。 */
+        fun mergeFirstPage(
+            page: ReservationPage,
+            removedFilter: (CloudReservation) -> Boolean = { false },
+            preserveShiftedBoundary: Boolean = false,
+        ): ReservationStream {
+            if (page.rows.isEmpty() && !page.hasMore) return accept(page, append = false)
+            val hadExtraPages = rows.size > page.rows.size || offset > page.rows.size
+            if (!hadExtraPages && !(preserveShiftedBoundary && page.hasMore && rows.size >= page.rows.size)) {
+                return accept(page, append = false)
+            }
+            val pageKeys = HashSet<String>(page.rows.size * 2)
+            for (row in page.rows) {
+                normalizeReservationKey(row.series.id).takeIf { it.isNotEmpty() }?.let(pageKeys::add)
+                normalizeReservationKey(row.itemId).takeIf { it.isNotEmpty() }?.let(pageKeys::add)
+            }
+            val startIndex = if (preserveShiftedBoundary) {
+                (page.rows.size - 1).coerceAtLeast(0)
+            } else {
+                page.rows.size
+            }
+            val extraTail = rows.drop(startIndex).filterNot { row ->
+                if (removedFilter(row)) return@filterNot true
+                val sKey = normalizeReservationKey(row.series.id)
+                val iKey = normalizeReservationKey(row.itemId)
+                (sKey.isNotEmpty() && sKey in pageKeys) || (iKey.isNotEmpty() && iKey in pageKeys)
+            }
+            val merged = (page.rows + extraTail).distinctBy { normalizeReservationKey(it.series.id) }
+            val nextOffset = if (hadExtraPages) {
+                (offset + (merged.size - rows.size)).coerceAtLeast(merged.size)
+            } else {
+                merged.size.coerceAtLeast(page.rows.size)
+            }
+            val nextMore = if (hadExtraPages) {
+                more && (page.hasMore || extraTail.isNotEmpty())
+            } else {
+                page.hasMore && page.rows.isNotEmpty()
+            }
+            return ReservationStream(merged, nextOffset, nextMore)
+        }
+
+        fun removeMatching(predicate: (CloudReservation) -> Boolean): ReservationStream {
+            val kept = rows.filterNot(predicate)
+            val removed = rows.size - kept.size
+            return copy(
+                rows = kept,
+                offset = (offset - removed).coerceAtLeast(kept.size),
+            )
+        }
     }
 
     fun init() {
@@ -146,8 +205,9 @@ internal class MobileAccountManager(
         online = ReservationStream()
         pending = ReservationStream()
         pendingReserveIds.clear()
+        pendingFavoriteIds.clear()
         acceptedReservations.clear()
-        recentUnreservedUntil.clear()
+        reservationGuard.clearAll()
         reservationState = MobileReservationState()
         newlyOnlineIds = emptySet()
         latest.clear()
@@ -189,13 +249,13 @@ internal class MobileAccountManager(
             val p = if (append) null else fetch { client.profile(creds) }
             val fav = if (append) null else fetch { client.favorites(creds) }
             val hist = if (append) null else fetch { client.history(creds) }
-            fun page(old: ReservationStream, live: Boolean): ReservationStream {
-                if (append && !old.more) return old
+            fun page(old: ReservationStream, live: Boolean): Pair<ReservationStream, Boolean> {
+                if (append && !old.more) return old to true
                 val page = fetch { client.reservationsPage(creds, live, if (append) old.offset else 0, 30) }
-                return if (page == null) old else old.accept(page, append)
+                return if (page == null) old to false else old.accept(page, append) to true
             }
-            val nextOnline = page(oldOnline, true)
-            val nextPending = page(oldPending, false)
+            val (nextOnline, onlineOk) = page(oldOnline, true)
+            val (nextPending, pendingOk) = page(oldPending, false)
             main.post {
                 if (token != epoch || credentials !== creds) return@post
                 if (p != null) profile = p
@@ -203,7 +263,11 @@ internal class MobileAccountManager(
                 if (hist != null) history = hist
                 online = nextOnline
                 pending = nextPending
-                val merged = mergeReservations(online.rows, pending.rows)
+                val merged = mergeReservations(
+                    online.rows,
+                    pending.rows,
+                    confirmedServerSnapshot = onlineOk && pendingOk && !online.more && !pending.more,
+                )
                 profile?.id?.takeIf { it.isNotBlank() }?.let { owner ->
                     newlyOnlineIds = newlyOnlineIds + prefsStore.updateReservations(owner,
                         pending.rows.map { it.series.id }.toSet(), online.rows.map { it.series.id }.toSet())
@@ -225,34 +289,26 @@ internal class MobileAccountManager(
         else -> "部分同步失败，已保留未更新的记录"
     }
 
-    private fun normalizeReservationKey(id: String) = id.removePrefix("reservation:").trim()
-
-    private fun pruneRecentUnreserved(nowMs: Long = System.currentTimeMillis()) {
-        recentUnreservedUntil.entries.removeAll { it.value <= nowMs }
-    }
-
-    private fun isRecentlyUnreserved(row: CloudReservation, nowMs: Long = System.currentTimeMillis()): Boolean {
-        val seriesKey = normalizeReservationKey(row.series.id)
-        val itemKey = normalizeReservationKey(row.itemId)
-        val sExp = recentUnreservedUntil[seriesKey]
-        val iExp = if (itemKey.isNotEmpty()) recentUnreservedUntil[itemKey] else null
-        return (sExp != null && sExp > nowMs) || (iExp != null && iExp > nowMs)
-    }
-
-    private fun mergeReservations(onlineRows: List<CloudReservation>, pendingRows: List<CloudReservation>): List<CloudReservation> {
-        val nowMs = System.currentTimeMillis()
-        pruneRecentUnreserved(nowMs)
-        val serverOnline = onlineRows.filterNot { isRecentlyUnreserved(it, nowMs) }
-        val serverPending = pendingRows.filterNot { isRecentlyUnreserved(it, nowMs) }
-        val serverCombined = (serverOnline + serverPending)
-        // 若云端已真实返回新预约条目，则清理本地乐观占位；若已彻底消失，则清理取消保护期。
-        val returnedKeys = serverCombined.flatMap { row ->
-            listOf(normalizeReservationKey(row.series.id), normalizeReservationKey(row.itemId)).filter { it.isNotEmpty() }
+    internal fun mergeReservations(
+        onlineRows: List<CloudReservation>,
+        pendingRows: List<CloudReservation>,
+        confirmedServerSnapshot: Boolean = true,
+    ): List<CloudReservation> {
+        val (serverOnline, serverPending) = reservationGuard.filterAndReconcile(
+            onlineRows = onlineRows,
+            pendingRows = pendingRows,
+            confirmedFullSnapshot = confirmedServerSnapshot,
+        )
+        val serverCombined = serverOnline + serverPending
+        // 若云端已真实返回新预约条目，则清理本地乐观占位。
+        val visibleReturnedKeys = serverCombined.flatMap { row ->
+            listOf(normalizeReservationKey(row.series.id), normalizeReservationKey(row.itemId))
+                .filter { it.isNotEmpty() }
         }.toSet()
-        acceptedReservations.keys.removeAll { it in returnedKeys }
-        recentUnreservedUntil.keys.removeAll { it !in returnedKeys }
+        acceptedReservations.keys.removeAll { it in visibleReturnedKeys }
         val optimistic = acceptedReservations.values.filterNot { row ->
-            isRecentlyUnreserved(row, nowMs) || serverCombined.any { CloudAccountClient.reservationMatches(it, row.series.id) }
+            reservationGuard.isSuppressed(row) ||
+                serverCombined.any { CloudAccountClient.reservationMatches(it, row.series.id) }
         }
         return (serverOnline + optimistic + serverPending).distinctBy { normalizeReservationKey(it.series.id) }
     }
@@ -286,7 +342,17 @@ internal class MobileAccountManager(
 
     fun isCloudFavorite(seriesId: String) = favorites.any { it.series.id == seriesId }
 
+    fun isFavoritePending(seriesId: String): Boolean = seriesId.trim() in pendingFavoriteIds
+
     fun toggleFavorite(series: Series, onResult: (Boolean, String) -> Unit) {
+        val key = series.id.trim()
+        if (key.isEmpty()) return
+        if (key in pendingFavoriteIds) {
+            val current = if (signedIn) isCloudFavorite(series.id) else prefsStore.isLocalFavorite(series.id)
+            onResult(current, "追剧状态同步中，请稍候")
+            return
+        }
+        pendingFavoriteIds += key
         if (!signedIn) {
             val token = epoch
             worker.execute {
@@ -294,6 +360,7 @@ internal class MobileAccountManager(
                 val added = prefsStore.toggleLocalFavorite(series)
                 main.post {
                     if (epoch == token) {
+                        pendingFavoriteIds -= key
                         onChanged?.invoke()
                         onResult(added, if (added) "已加入本地追剧" else "已取消本地追剧")
                     }
@@ -312,6 +379,7 @@ internal class MobileAccountManager(
             }
             latestRows
         }) { result ->
+            pendingFavoriteIds -= key
             result.onSuccess { rows ->
                 if (rows != null) {
                     val confirmed = rows.any { it.series.id == series.id } == add
@@ -353,7 +421,7 @@ internal class MobileAccountManager(
             client.reserve(creds, work)
             var page: ReservationPage? = null
             for (attempt in 0..1) {
-                if (attempt > 0) Thread.sleep(750)
+                if (attempt > 0 && reserveReadbackDelayMs > 0L) Thread.sleep(reserveReadbackDelayMs)
                 page = runCatching { client.reservationsPage(creds, online = false, offset = 0, limit = 30) }.getOrNull() ?: page
                 if (page != null && page.rows.any { CloudAccountClient.reservationMatches(it, key) }) break
             }
@@ -361,8 +429,8 @@ internal class MobileAccountManager(
         }) { result ->
             pendingReserveIds -= key
             result.onSuccess { page ->
-                recentUnreservedUntil.remove(key)
-                if (page != null) pending = ReservationStream().accept(page, false)
+                reservationGuard.clear(key)
+                if (page != null) pending = pending.mergeFirstPage(page, preserveShiftedBoundary = true)
                 val confirmed = page?.rows.orEmpty().any { CloudAccountClient.reservationMatches(it, key) }
                 if (!confirmed) {
                     acceptedReservations[key] = CloudReservation(
@@ -376,7 +444,7 @@ internal class MobileAccountManager(
                 } else {
                     acceptedReservations.remove(key)
                 }
-                val merged = mergeReservations(online.rows, pending.rows)
+                val merged = mergeReservations(online.rows, pending.rows, confirmedServerSnapshot = false)
                 reservationState = MobileReservationState(
                     rows = merged,
                     loading = false,
@@ -397,40 +465,49 @@ internal class MobileAccountManager(
         val itemId = existing?.itemId?.takeIf { it.matches(Regex("[0-9]{1,19}")) }.orEmpty()
         val itemType = existing?.itemType?.takeIf { it > 0 } ?: 3
         val primaryId = itemId.ifEmpty { series.id }
-        val alternateId = if (itemId.isNotEmpty() && itemId != cleanSeries) cleanSeries else ""
+        val alternateId = if (itemId.isNotEmpty() && itemId != cleanSeries) cleanSeries else null
         submit({ creds ->
-            client.unreserve(creds, primaryId, itemType)
-            fun fetchBoth() =
-                runCatching { client.reservationsPage(creds, online = true, offset = 0, limit = 30) }.getOrNull() to
-                    runCatching { client.reservationsPage(creds, online = false, offset = 0, limit = 30) }.getOrNull()
-            fun stillPresent(pages: Pair<ReservationPage?, ReservationPage?>): Boolean {
-                val all = pages.first?.rows.orEmpty() + pages.second?.rows.orEmpty()
-                return all.any { row ->
+            client.unreserveWithReadback(
+                credentials = creds,
+                seriesId = primaryId,
+                alternateId = alternateId,
+                itemType = itemType,
+                limit = 30,
+                readbackDelayMs = unreserveReadbackDelayMs,
+            )
+        }) { result ->
+            result.onSuccess { readback ->
+                reservationGuard.markUnreserved(cleanSeries, itemId)
+                acceptedReservations.remove(cleanSeries)
+                if (itemId.isNotEmpty()) acceptedReservations.remove(itemId)
+                val matchesTarget: (CloudReservation) -> Boolean = { row ->
                     CloudAccountClient.reservationMatches(row, series.id) ||
                         (itemId.isNotEmpty() && CloudAccountClient.reservationMatches(row, itemId))
                 }
-            }
-            var pages = fetchBoth()
-            if (stillPresent(pages)) {
-                if (alternateId.isNotEmpty()) runCatching { client.unreserve(creds, alternateId, 3) }
-                Thread.sleep(750)
-                pages = fetchBoth()
-            }
-            pages
-        }) { result ->
-            result.onSuccess { (nextOnlinePage, nextPendingPage) ->
-                val expireAt = System.currentTimeMillis() + 15_000L
-                if (cleanSeries.isNotEmpty()) recentUnreservedUntil[cleanSeries] = expireAt
-                if (itemId.isNotEmpty()) recentUnreservedUntil[itemId] = expireAt
-                acceptedReservations.remove(cleanSeries)
-                if (itemId.isNotEmpty()) acceptedReservations.remove(itemId)
-                if (nextOnlinePage != null) online = ReservationStream().accept(nextOnlinePage, false)
-                else online = online.copy(rows = online.rows.filterNot { CloudAccountClient.reservationMatches(it, series.id) })
-                if (nextPendingPage != null) pending = ReservationStream().accept(nextPendingPage, false)
-                else pending = pending.copy(rows = pending.rows.filterNot { CloudAccountClient.reservationMatches(it, series.id) })
+                val hadExtraPages = online.rows.size > 30 || online.offset > 30 ||
+                    pending.rows.size > 30 || pending.offset > 30
+                val nextOnlinePage = readback.online
+                val nextPendingPage = readback.pending
+                online = if (nextOnlinePage != null) {
+                    online.mergeFirstPage(nextOnlinePage, removedFilter = matchesTarget)
+                } else {
+                    online.removeMatching(matchesTarget)
+                }
+                pending = if (nextPendingPage != null) {
+                    pending.mergeFirstPage(nextPendingPage, removedFilter = matchesTarget)
+                } else {
+                    pending.removeMatching(matchesTarget)
+                }
                 newlyOnlineIds = newlyOnlineIds - series.id - cleanSeries
                 profile?.id?.let { prefsStore.forgetReservation(it, series.id) }
-                val merged = mergeReservations(online.rows, pending.rows)
+                // 仅当双分组均成功回读且无未加载后续分页时，才作为完整快照参与守卫清理。
+                val confirmedFullSnapshot = nextOnlinePage != null && nextPendingPage != null &&
+                    !hadExtraPages && !nextOnlinePage.hasMore && !nextPendingPage.hasMore
+                val merged = mergeReservations(
+                    online.rows,
+                    pending.rows,
+                    confirmedServerSnapshot = confirmedFullSnapshot,
+                )
                 reservationState = MobileReservationState(
                     rows = merged,
                     loading = false,
@@ -440,7 +517,12 @@ internal class MobileAccountManager(
                 )
                 onChanged?.invoke()
             }
-            onResult(result.map { "已取消预约《${series.title}》" })
+            onResult(
+                result.map { readback ->
+                    if (readback.confirmed) "已取消预约《${series.title}》"
+                    else "已提交取消预约《${series.title}》，云端同步中"
+                },
+            )
         }
     }
 

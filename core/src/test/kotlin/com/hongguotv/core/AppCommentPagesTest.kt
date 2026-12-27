@@ -83,17 +83,24 @@ class AppCommentPagesTest {
     }
 
     @Test
-    fun rejectsWrongEpisodeBookAndNonAdvancingCursors() {
+    fun skipsWrongEpisodeOrBookRowsWithoutAbortingPage() {
         for (value in
             listOf(
-                page(JSONArray().put(row(episode = "345678"))),
-                page(JSONArray().put(row(series = "345678"))),
+                page(JSONArray().put(row(id = "bad-ep", episode = "345678"))),
+                page(JSONArray().put(row(id = "bad-book", series = "345678"))),
             )) {
-            try {
-                AppCommentPages.parse(value, "123456", "234567", "")
-                fail("Accepted mismatched data or cursor")
-            } catch (_: IllegalArgumentException) {}
+            val emptyResult = AppCommentPages.parse(value, "123456", "234567", "")
+            assertEquals(0, emptyResult.getJSONArray("items").length())
         }
+        val mixed = page(
+            JSONArray()
+                .put(row(id = "bad-ep", episode = "345678"))
+                .put(row(id = "good", series = "123456", episode = "234567"))
+                .put(row(id = "bad-book", series = "345678"))
+        )
+        val parsed = AppCommentPages.parse(mixed, "123456", "234567", "")
+        assertEquals(1, parsed.getJSONArray("items").length())
+        assertEquals("good", parsed.getJSONArray("items").getJSONObject(0).getString("id"))
     }
 
     @Test

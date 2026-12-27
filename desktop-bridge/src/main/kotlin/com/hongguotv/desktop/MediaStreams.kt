@@ -22,8 +22,9 @@ internal class MediaSource(
     /** 复用已验证的索引，给每代转码独立的上游请求集合。关闭旧输入不会取消新 Seek。 */
     fun forInput(): MediaSource {
         val client = http ?: return this
+        val streamClient = if (client.callTimeoutMillis > 0) streamingHttpClient(client) else client
         val prepared = video.preparedSource() ?: throw HttpFailure(410, "播放会话已关闭", "SESSION_CLOSED")
-        return MediaSource(prepared.open(client), client, codecPatches)
+        return MediaSource(prepared.open(streamClient), streamClient, codecPatches)
     }
 
     fun read(start: Long, count: Int): ByteArray {
@@ -121,25 +122,56 @@ internal class MediaSource(
         }
         var offset = interval.first
         val buffer = ByteArray(64 * 1024)
+        var pendingFlush = 0
         while (offset <= interval.last && active()) {
-            val size = minOf(2 * 1024 * 1024L, interval.last - offset + 1).toInt()
+            val size = minOf(512 * 1024L, interval.last - offset + 1).toInt()
             val cached = minOf(size, video.cachedBytes(offset), buffer.size)
             if (cached > 0) {
                 val part = video.read(offset, cached)
                 send(MoovCodecBridge.apply(part, offset, patches), part.size)
                 offset += cached
+                pendingFlush += part.size
+                if (pendingFlush >= 64 * 1024 || part.size < 4096) {
+                    exchange.responseBody.flush()
+                    pendingFlush = 0
+                }
                 continue
             }
-            video.openRead(offset, size).use { input ->
-                var remaining = size
-                while (remaining > 0 && active()) {
-                    val n = input.read(buffer, 0, minOf(remaining, buffer.size))
-                    if (n <= 0) throw EOFException("视频分段截断")
-                    send(MoovCodecBridge.apply(buffer, offset, patches, n), n)
-                    offset += n
-                    remaining -= n
+            var remaining = size
+            var retriedIdle = false
+            while (remaining > 0 && active()) {
+                try {
+                    video.openRead(offset, remaining).use { input ->
+                        while (remaining > 0 && active()) {
+                            val n = input.read(buffer, 0, minOf(remaining, buffer.size))
+                            if (n <= 0) throw EOFException("视频分段截断")
+                            send(MoovCodecBridge.apply(buffer, offset, patches, n), n)
+                            offset += n
+                            remaining -= n
+                            pendingFlush += n
+                            if (pendingFlush >= 64 * 1024 || n < 4096) {
+                                exchange.responseBody.flush()
+                                pendingFlush = 0
+                            }
+                        }
+                    }
+                } catch (failure: IOException) {
+                    val canReconnect = !retriedIdle &&
+                        exchange.responseCode >= 0 &&
+                        active() &&
+                        failure !is RemoteVideo.RangeHttpFailure &&
+                        (failure is EOFException ||
+                            failure is java.net.SocketException ||
+                            failure is java.net.SocketTimeoutException)
+                    if (!canReconnect) throw failure
+                    retriedIdle = true
                 }
             }
+        }
+        if (exchange.responseCode >= 0) {
+            exchange.responseBody.flush()
+        } else if (!active()) {
+            throw HttpFailure(409, "流已关闭", "CANCELLED")
         }
     }
 

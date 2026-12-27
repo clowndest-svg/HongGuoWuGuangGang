@@ -5,6 +5,7 @@ import android.app.Activity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
+import androidx.core.graphics.ColorUtils
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
@@ -239,4 +240,28 @@ class TvSearchPanelTest {
         }
     }
 
+    @Test
+    fun inputNextFocusUpPreservesUpperTargetAfterUpdateNavigation() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val upper = TextView(activity).apply { id = View.generateViewId() }
+        val panel = TvSearchPanel(activity, "", listOf("热剧"), upper, { emptyList() }, {})
+        try {
+            activity.setContentView(panel)
+            assertEquals(upper.id, panel.input.nextFocusUpId)
+            panel.updateNavigation()
+            assertEquals(upper.id, panel.input.nextFocusUpId)
+            val state = panel.capture()
+            panel.showResults()
+            assertTrue(panel.back())
+            assertEquals(upper.id, panel.input.nextFocusUpId)
+            panel.restore(state)
+            assertEquals(upper.id, panel.input.nextFocusUpId)
+            assertEquals(TvStyle.onAccent, panel.searchButton.currentTextColor)
+            assertTrue(ColorUtils.calculateContrast(panel.searchButton.currentTextColor, TvStyle.accent) >= 4.5)
+        } finally {
+            panel.suggestions.close()
+            controller.pause().stop().destroy()
+        }
+    }
 }

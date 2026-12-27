@@ -3,10 +3,12 @@ package com.hongguotv.nativeapp
 
 import android.app.AlertDialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.*
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.StateListDrawable
 import android.text.InputType
+import android.text.TextPaint
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -45,6 +47,14 @@ internal object TvVisual {
         }
     }
 
+    fun buttonTextColor(primaryAction: Boolean = false): ColorStateList {
+        val focusedColor = if (primaryAction) TvStyle.onAccent else TvStyle.text
+        return ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
+            intArrayOf(focusedColor, TvStyle.text),
+        )
+    }
+
     /** 统一 TV 端弹窗与表单按钮风格：10dp 圆角 + 清晰遥控器焦点高对比边框。 */
     fun button(context: Context, label: String, primaryAction: Boolean = false): Button {
         val d = context.resources.displayMetrics.density
@@ -53,7 +63,7 @@ internal object TvVisual {
             isAllCaps = false
             textSize = 15f
             typeface = if (primaryAction) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            setTextColor(TvStyle.text)
+            setTextColor(buttonTextColor(primaryAction))
             backgroundTintList = null
             background = buttonBackground(context, primaryAction)
             minimumHeight = (44 * d).toInt()
@@ -108,7 +118,7 @@ internal object TvVisual {
             dialog.getButton(which)?.apply {
                 val primaryBtn = which == AlertDialog.BUTTON_POSITIVE
                 isAllCaps = false
-                setTextColor(TvStyle.text)
+                setTextColor(buttonTextColor(primaryBtn))
                 typeface = if (primaryBtn) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 backgroundTintList = null
                 background = buttonBackground(context, primaryAction = primaryBtn)
@@ -148,7 +158,8 @@ internal object TvVisual {
 
 /** Keeps the complete label as accessible text; draws label and current value separately. */
 internal class SettingsValueView(context: Context) : TextView(context) {
-    private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ink = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val fontMetrics = Paint.FontMetrics()
     init { setSingleLine(true) }
     override fun onDraw(canvas: Canvas) {
         val parts = text.toString().split("  ·  ", limit = 2)
@@ -156,12 +167,13 @@ internal class SettingsValueView(context: Context) : TextView(context) {
         ink.typeface = typeface
         ink.textSize = textSize
         val available = (width - paddingLeft - paddingRight).toFloat().coerceAtLeast(0f)
-        val valueText = TextUtils.ellipsize(right, android.text.TextPaint(ink), available * .45f, TextUtils.TruncateAt.END).toString()
+        val valueText = TextUtils.ellipsize(right, ink, available * .45f, TextUtils.TruncateAt.END).toString()
         val valueWidth = ink.measureText(valueText)
         val gap = 18 * resources.displayMetrics.density
-        val title = TextUtils.ellipsize(parts[0], android.text.TextPaint(ink),
+        val title = TextUtils.ellipsize(parts[0], ink,
             (available - valueWidth - gap).coerceAtLeast(0f), TextUtils.TruncateAt.END).toString()
-        val baseline = height / 2f - (ink.fontMetrics.ascent + ink.fontMetrics.descent) / 2
+        ink.getFontMetrics(fontMetrics)
+        val baseline = height / 2f - (fontMetrics.ascent + fontMetrics.descent) / 2
         ink.color = TvVisual.primary
         canvas.drawText(title, paddingLeft.toFloat(), baseline, ink)
         ink.color = if (hasFocus()) TvVisual.focusedValue else TvVisual.value
@@ -174,6 +186,8 @@ internal class SettingsSwitch(context: Context) : Switch(context) {
     var rowFocused: Boolean = false
         set(value) { field = value; invalidate() }
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val trackRect = RectF()
+    private val focusRect = RectF()
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val d = resources.displayMetrics.density
         setMeasuredDimension(resolveSize((54 * d).toInt(), widthMeasureSpec), resolveSize((30 * d).toInt(), heightMeasureSpec))
@@ -183,18 +197,20 @@ internal class SettingsSwitch(context: Context) : Switch(context) {
         val h = minOf(height.toFloat(), 26 * d)
         val top = (height - h) / 2
         val inset = 2 * d
-        val rect = RectF(inset, top + inset, width - inset, top + h - inset)
-        ink.color = if (isChecked) TvVisual.accent else TvStyle.outline
-        canvas.drawRoundRect(rect, h / 2, h / 2, ink)
+        val trackColor = if (isChecked) TvVisual.accent else TvStyle.outline
+        trackRect.set(inset, top + inset, width - inset, top + h - inset)
+        ink.color = trackColor
+        canvas.drawRoundRect(trackRect, h / 2, h / 2, ink)
         if (rowFocused) {
             ink.style = Paint.Style.STROKE
             ink.strokeWidth = d
             ink.color = TvVisual.focusedValue
-            canvas.drawRoundRect(RectF(d / 2, top + d / 2, width - d / 2, top + h - d / 2), h / 2, h / 2, ink)
+            focusRect.set(d / 2, top + d / 2, width - d / 2, top + h - d / 2)
+            canvas.drawRoundRect(focusRect, h / 2, h / 2, ink)
             ink.style = Paint.Style.FILL
         }
         val radius = h / 2 - 5 * d
-        ink.color = Color.WHITE
+        ink.color = TvStyle.contrastInk(trackColor)
         canvas.drawCircle(if (isChecked) width - h / 2 else h / 2, height / 2f, radius, ink)
     }
 }

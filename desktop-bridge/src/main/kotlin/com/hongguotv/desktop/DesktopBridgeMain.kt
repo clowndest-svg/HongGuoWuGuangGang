@@ -26,23 +26,29 @@ internal data class BridgeConfig(
     val relayAuto: Boolean = false,
 ) {
     companion object {
+        const val TOKEN_ENV = "HONGGUO_BRIDGE_TOKEN"
+
         fun defaultDataDir(): Path {
             val base = System.getenv("APPDATA")?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home")
             return Path.of(base, "HongGuoDesktop")
         }
 
-        fun parse(args: Array<String>): BridgeConfig {
+        fun parse(args: Array<String>, env: Map<String, String> = System.getenv()): BridgeConfig {
             var cfg = BridgeConfig()
+            val envToken = env[TOKEN_ENV]?.trim()?.takeIf { it.isNotBlank() }
+            var cliToken: String? = null
             for (arg in args) {
                 when {
                     arg.startsWith("--port=") -> cfg = cfg.copy(port = arg.removePrefix("--port=").toInt())
-                    arg.startsWith("--token=") -> cfg = cfg.copy(token = arg.removePrefix("--token="))
+                    arg.startsWith("--token=") -> cliToken = arg.removePrefix("--token=")
                     arg.startsWith("--ffmpeg=") -> cfg = cfg.copy(ffmpegPath = arg.removePrefix("--ffmpeg="))
                     arg.startsWith("--data-dir=") -> cfg = cfg.copy(dataDir = Path.of(arg.removePrefix("--data-dir=")))
                     arg.startsWith("--relay-port=") -> cfg = cfg.copy(relayPort = arg.removePrefix("--relay-port=").toInt())
                     arg.startsWith("--relay-auto=") -> cfg = cfg.copy(relayAuto = arg.removePrefix("--relay-auto=").toBoolean())
                 }
             }
+            val resolvedToken = envToken ?: cliToken
+            if (resolvedToken != null) cfg = cfg.copy(token = resolvedToken)
             return cfg
         }
     }
@@ -78,6 +84,7 @@ internal class DesktopBridgeApp(private val config: BridgeConfig) : Closeable {
     private val ffmpeg = Ffmpeg(config.ffmpegPath)
     private val coverProxy = CoverProxy(config.dataDir, http, ffmpeg::heicToJpeg)
     private val mediaInputs = MediaInputs()
+    private val streamingHttp = streamingHttpClient(http)
     private val relayMediaHttp = TvRelayServer.mediaHttp(http)
     private val hlsDir = config.dataDir.resolve("relay-hls")
     private val tvRelay = TvRelayServer(
@@ -90,7 +97,7 @@ internal class DesktopBridgeApp(private val config: BridgeConfig) : Closeable {
     )
     private val accountApi = AccountApi(config.dataDir, http, localState)
     private val catalogApi = CatalogApi(repository, localState, accountApi, playbackDevice)
-    private val playbackApi = PlaybackApi(repository, mediaInputs, ffmpeg)
+    private val playbackApi = PlaybackApi(repository, mediaInputs, ffmpeg, streamingHttp)
     private val tvCastApi = TvCastApi()
     private val closed = java.util.concurrent.atomic.AtomicBoolean()
     @Volatile private var relayError: HttpFailure? = null
@@ -364,6 +371,7 @@ internal class DesktopBridgeApp(private val config: BridgeConfig) : Closeable {
         )
     }
 
+    @Synchronized
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         runCatching { endpoint.close() }
@@ -389,7 +397,9 @@ fun main(args: Array<String>) {
         DesktopBridgeApp(BridgeConfig.parse(args)).also { it.start() }
     } catch (failure: Exception) {
         val error = bridgeFailure(failure)
-        System.err.println(error.payload().put("state", "failed"))
+        val utf8Err = java.io.PrintStream(System.err, true, Charsets.UTF_8)
+        utf8Err.println(error.payload().put("state", "failed").toString())
+        utf8Err.flush()
         kotlin.system.exitProcess(1)
     }
 

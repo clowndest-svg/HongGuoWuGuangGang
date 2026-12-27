@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.core
 
+import java.io.IOException
+import okhttp3.OkHttpClient
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 /** App episode comments, including the server-issued continuation cursor. No write methods. */
-class AppCommentPages {
-    private val transport = CommentTransport()
+class AppCommentPages(
+    http: OkHttpClient = CommentTransport.defaultClient,
+) {
+    private val transport = CommentTransport(http = http)
 
     fun read(series: String, episode: String, cursor: String): JSONObject {
         require(series.matches(Regex("[0-9]{6,30}")) && episode.matches(Regex("[0-9]{6,30}")))
@@ -32,20 +37,40 @@ class AppCommentPages {
         private fun validateCursor(cursor: String): Long {
             require(cursor.length <= 8192)
             if (cursor.isBlank()) return 0
-            val data = JSONObject(cursor)
-            require(data.getString("session_id").length in 1..200)
-            return data.getLong("offset").also { require(it >= 0 && it <= 10000000) }
+            val data = try {
+                JSONObject(cursor)
+            } catch (e: JSONException) {
+                throw IllegalArgumentException("评论游标格式无效", e)
+            }
+            val sessionId = data.optString("session_id")
+            require(sessionId.length in 1..200)
+            if (!data.has("offset") || data.isNull("offset")) {
+                throw IllegalArgumentException("评论游标缺少偏移量")
+            }
+            val offset = try {
+                data.getLong("offset")
+            } catch (e: JSONException) {
+                throw IllegalArgumentException("评论游标偏移量无效", e)
+            }
+            return offset.also { require(it >= 0 && it <= 10000000) }
         }
 
         fun parse(result: JSONObject, series: String, episode: String, cursor: String): JSONObject {
             require(result.optInt("code", -1) == 0) { "评论接口未返回成功数据" }
             val previous = validateCursor(cursor)
-            val data = result.getJSONObject("data")
-            val info = data.getJSONObject("common_list_info")
-            val more = info.getBoolean("has_more")
+            val data: JSONObject
+            val info: JSONObject
+            val more: Boolean
+            try {
+                data = result.getJSONObject("data")
+                info = data.getJSONObject("common_list_info")
+                more = info.getBoolean("has_more")
+            } catch (e: JSONException) {
+                throw IOException("评论响应格式异常", e)
+            }
             val next = info.optString("cursor")
             if (more) require(next != cursor && validateCursor(next) > previous) { "评论游标未推进" }
-            val rows = data.getJSONArray("data_list")
+            val rows = data.optJSONArray("data_list") ?: JSONArray()
             val items = JSONArray()
             val seen = mutableSetOf<String>()
             for (i in 0 until minOf(rows.length(), 100)) {
@@ -54,12 +79,9 @@ class AppCommentPages {
                 val expand = row.optJSONObject("expand") ?: continue
                 val groupId = common.optString("group_id")
                 val bookId = expand.optString("book_id")
-                // 红果官方 App 分集评论流会混排本集评论（group_id == episode）与整剧点评（group_id == series）。
-                require(
-                    bookId == series && (groupId == episode || groupId == series)
-                ) {
-                    "评论剧集或分集不匹配"
-                }
+                // 红果官方 App 分集评论流会混排本集评论（group_id == episode）与整剧点评（group_id == series），
+                // 偶发脏数据/不匹配行按单行跳过，避免整页失败。
+                if (bookId != series || (groupId != episode && groupId != series)) continue
                 if (common.optInt("status", -1) != 1) continue
                 val id = row.optString("comment_id")
                 val content =

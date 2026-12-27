@@ -6,7 +6,9 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 object MediaCrypto {
-    private val ctrCipher = ThreadLocal.withInitial { Cipher.getInstance("AES/CTR/NoPadding") }
+    private val ctrCipher = object : ThreadLocal<Cipher>() {
+        override fun initialValue(): Cipher = Cipher.getInstance("AES/CTR/NoPadding")
+    }
     private val zeroSkip = ByteArray(16)
     data class Sample(
         val start: Long,
@@ -166,6 +168,12 @@ object MediaCrypto {
             var aux = if (offsetWidth == 8) data.i64(offsetBase + 4) else data.u32(offsetBase + 4)
             val auxEnd = aux + auxSizes.sumOf { it.toLong() }
             if (aux < 0 || auxEnd < aux || auxEnd > data.size) throw VideoResourceException("辅助数据超出索引范围")
+            val ivSize = find(data, "tenc", stbl.body, stbl.end)?.let { tenc ->
+                if (tenc.body + 24 > tenc.end) throw VideoResourceException("加密参数索引截断")
+                val declared = data[tenc.body + 7].u()
+                if (declared != 8 && declared != 16) throw VideoResourceException("不支持的加密 IV 长度")
+                declared
+            } ?: 8
             var sampleIndex = 0
             var entry = 0
             for (chunk in offsets.indices) {
@@ -181,19 +189,24 @@ object MediaCrypto {
                         position < 0 ||
                             length <= 0 ||
                             position > Long.MAX_VALUE - length ||
-                            auxSize < 8
+                            auxSize < ivSize
                     )
                         throw VideoResourceException("样本索引异常")
-                    val iv = data.copyOfRange(aux.toInt(), aux.toInt() + 8) + ByteArray(8)
-                    if (auxSize == 8) samples += Sample(position, position + length, iv)
+                    val iv =
+                        if (ivSize == 16) data.copyOfRange(aux.toInt(), aux.toInt() + 16)
+                        else data.copyOfRange(aux.toInt(), aux.toInt() + 8) + ByteArray(8)
+                    if (auxSize == ivSize) samples += Sample(position, position + length, iv)
                     else {
-                        if (auxSize < 10) throw VideoResourceException("不支持的加密样本格式")
-                        val subs = (data[aux.toInt() + 8].u() shl 8) or data[aux.toInt() + 9].u()
-                        if (auxSize != 10 + subs * 6) throw VideoResourceException("加密子样本索引异常")
+                        if (auxSize < ivSize + 2) throw VideoResourceException("不支持的加密样本格式")
+                        val subs =
+                            (data[aux.toInt() + ivSize].u() shl 8) or
+                                data[aux.toInt() + ivSize + 1].u()
+                        if (auxSize != ivSize + 2 + subs * 6)
+                            throw VideoResourceException("加密子样本索引异常")
                         var offset = position
                         var encrypted = 0L
                         for (sub in 0 until subs) {
-                            val at = aux.toInt() + 10 + sub * 6
+                            val at = aux.toInt() + ivSize + 2 + sub * 6
                             val clear = (data[at].u() shl 8) or data[at + 1].u()
                             val size = data.u32(at + 2)
                             if (clear + size > position + length - offset) throw VideoResourceException("加密子样本越界")
@@ -259,7 +272,13 @@ object MediaCrypto {
         key: ByteArray?,
         prepared: Prepared,
     ) {
-        require(start >= 0 && offset >= 0 && length >= 0 && offset <= target.size - length)
+        require(
+            start >= 0 &&
+                offset >= 0 &&
+                length >= 0 &&
+                offset <= target.size - length &&
+                start <= Long.MAX_VALUE - length
+        )
         if (length == 0) return
         val end = start + length
         if (start < prepared.header.size) {
@@ -279,24 +298,29 @@ object MediaCrypto {
             if (samples[middle].end <= start) low = middle + 1 else high = middle
         }
         if (low >= samples.size || samples[low].start >= end) return
-        val cipher = ctrCipher.get()
+        val cipher = ctrCipher.get() ?: Cipher.getInstance("AES/CTR/NoPadding").also { ctrCipher.set(it) }
         val keySpec = SecretKeySpec(key, "AES")
         val iv = ByteArray(16)
         val skipOut = ByteArray(16)
-        for (i in low until samples.size) {
-            val sample = samples[i]
-            if (sample.start >= end) break
-            val begin = maxOf(start, sample.start)
-            val stop = minOf(end, sample.end)
-            if (begin >= stop) continue
-            val relative = begin - sample.start + sample.encryptedOffset
-            val skip = (relative % 16).toInt()
-            addCounter128(sample.iv, relative / 16, iv)
-            cipher.init(Cipher.DECRYPT_MODE, keySpec, IvParameterSpec(iv))
-            if (skip > 0) cipher.update(zeroSkip, 0, skip, skipOut, 0)
-            val span = (stop - begin).toInt()
-            val destPos = offset + (begin - start).toInt()
-            cipher.doFinal(target, destPos, span, target, destPos)
+        try {
+            for (i in low until samples.size) {
+                val sample = samples[i]
+                if (sample.start >= end) break
+                val begin = maxOf(start, sample.start)
+                val stop = minOf(end, sample.end)
+                if (begin >= stop) continue
+                val relative = begin - sample.start + sample.encryptedOffset
+                val skip = (relative % 16).toInt()
+                addCounter128(sample.iv, relative / 16, iv)
+                cipher.init(Cipher.DECRYPT_MODE, keySpec, IvParameterSpec(iv))
+                if (skip > 0) cipher.update(zeroSkip, 0, skip, skipOut, 0)
+                val span = (stop - begin).toInt()
+                val destPos = offset + (begin - start).toInt()
+                cipher.doFinal(target, destPos, span, target, destPos)
+            }
+        } catch (e: Throwable) {
+            ctrCipher.remove()
+            throw e
         }
     }
 

@@ -27,6 +27,9 @@ internal fun decode64(s: String): ByteArray {
 
 internal fun ByteArray.base64(): String = Base64.toBase64String(this)
 
+internal fun ByteArray.base64UrlNoPad(): String =
+    Base64.toBase64String(this).replace('+', '-').replace('/', '_').trimEnd('=')
+
 internal fun le32(n: Int) = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(n).array()
 
 internal fun be32(n: Int) = ByteBuffer.allocate(4).putInt(n).array()

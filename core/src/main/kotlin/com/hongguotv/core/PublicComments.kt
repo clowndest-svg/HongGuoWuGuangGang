@@ -8,6 +8,7 @@ import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 /** Reads public website previews only. Never forwards account credentials. */
@@ -19,6 +20,7 @@ class PublicComments(http: OkHttpClient) {
             .followSslRedirects(false)
             .callTimeout(20, TimeUnit.SECONDS)
             .build()
+    private val appComments = AppCommentPages(transport)
     private val details = linkedMapOf<String, Pair<Long, String>>()
 
     fun read(series: String, episode: String): JSONObject {
@@ -62,7 +64,7 @@ class PublicComments(http: OkHttpClient) {
 
     private fun readFromAppComments(series: String, episode: String): JSONObject? {
         val appResult = try {
-            AppCommentPages().read(series, episode, "")
+            appComments.read(series, episode, "")
         } catch (e: Exception) {
             RequestScope.ensureActive()
             return null
@@ -112,91 +114,95 @@ class PublicComments(http: OkHttpClient) {
             episode: String,
             detailHTML: String? = null,
         ): JSONObject {
-            val loaders = ContentRepository.extractRouter(html).getJSONObject("loaderData")
-            val data =
-                loaders
-                    .keys()
-                    .asSequence()
-                    .mapNotNull { loaders.optJSONObject(it) }
-                    .firstOrNull { it.has("seriesDetail") && it.optBoolean("isSuccess", true) }
-                    ?: throw IOException("公开评论格式已变化")
-            require(data.getJSONObject("seriesDetail").optString("series_id") == series) {
-                "评论剧集不匹配"
-            }
-            require(data.optString("vid") == episode) { "评论分集不匹配" }
-            fun list(value: JSONObject?, kind: String): JSONObject {
-                val rows = value?.optJSONArray("reviews") ?: JSONArray()
-                val items = JSONArray()
-                val seen = mutableSetOf<String>()
-                for (i in 0 until minOf(rows.length(), 100)) {
-                    val row = rows.optJSONObject(i) ?: continue
-                    val text = row.optString("content").trim().take(20000)
-                    if (text.isBlank()) continue
-                    val author = row.optString("user_name").take(200)
-                    val created = row.optLong("create_time", 0).coerceAtLeast(0)
-                    val key =
-                        listOf(series, episode, kind, author, created.toString(), text)
-                            .joinToString("\u0000")
-                    val id =
-                        MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString(
-                            ""
-                        ) {
-                            "%02x".format(it)
-                        }
-                    if (!seen.add(id)) continue
-                    val avatar =
-                        row.optString("user_avatar").take(4096).takeIf { it.startsWith("https://") }
-                            ?: ""
-                    items.put(
-                        JSONObject()
-                            .put("id", id)
-                            .put("author", author)
-                            .put("avatar", avatar)
-                            .put("content", text)
-                            .put("created", created)
-                            .put("likes", row.optLong("digg_count", 0).coerceAtLeast(0))
-                            .put(
-                                "rating",
-                                row.optDouble("rating", 0.0).takeIf { it.isFinite() } ?: 0.0,
-                            )
-                    )
-                    if (items.length() >= 50) break
-                }
-                return JSONObject()
-                    .put("total", value?.optLong("total_count", 0)?.coerceAtLeast(0) ?: 0)
-                    .put("items", items)
-            }
-            val detailData =
-                if (detailHTML == null) data
-                else {
-                    val values =
-                        ContentRepository.extractRouter(detailHTML).getJSONObject("loaderData")
-                    values
+            try {
+                val loaders = ContentRepository.extractRouter(html).getJSONObject("loaderData")
+                val data =
+                    loaders
                         .keys()
                         .asSequence()
-                        .mapNotNull { values.optJSONObject(it) }
+                        .mapNotNull { loaders.optJSONObject(it) }
                         .firstOrNull { it.has("seriesDetail") && it.optBoolean("isSuccess", true) }
-                        ?: throw IOException("公开剧评格式已变化")
+                        ?: throw IOException("公开评论格式已变化")
+                require(data.getJSONObject("seriesDetail").optString("series_id") == series) {
+                    "评论剧集不匹配"
                 }
-            require(detailData.getJSONObject("seriesDetail").optString("series_id") == series) {
-                "剧评剧集不匹配"
+                require(data.optString("vid") == episode) { "评论分集不匹配" }
+                fun list(value: JSONObject?, kind: String): JSONObject {
+                    val rows = value?.optJSONArray("reviews") ?: JSONArray()
+                    val items = JSONArray()
+                    val seen = mutableSetOf<String>()
+                    for (i in 0 until minOf(rows.length(), 100)) {
+                        val row = rows.optJSONObject(i) ?: continue
+                        val text = row.optString("content").trim().take(20000)
+                        if (text.isBlank()) continue
+                        val author = row.optString("user_name").take(200)
+                        val created = row.optLong("create_time", 0).coerceAtLeast(0)
+                        val key =
+                            listOf(series, episode, kind, author, created.toString(), text)
+                                .joinToString("\u0000")
+                        val id =
+                            MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString(
+                                ""
+                            ) {
+                                "%02x".format(it)
+                            }
+                        if (!seen.add(id)) continue
+                        val avatar =
+                            row.optString("user_avatar").take(4096).takeIf { it.startsWith("https://") }
+                                ?: ""
+                        items.put(
+                            JSONObject()
+                                .put("id", id)
+                                .put("author", author)
+                                .put("avatar", avatar)
+                                .put("content", text)
+                                .put("created", created)
+                                .put("likes", row.optLong("digg_count", 0).coerceAtLeast(0))
+                                .put(
+                                    "rating",
+                                    row.optDouble("rating", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                                )
+                        )
+                        if (items.length() >= 50) break
+                    }
+                    return JSONObject()
+                        .put("total", value?.optLong("total_count", 0)?.coerceAtLeast(0) ?: 0)
+                        .put("items", items)
+                }
+                val detailData =
+                    if (detailHTML == null) data
+                    else {
+                        val values =
+                            ContentRepository.extractRouter(detailHTML).getJSONObject("loaderData")
+                        values
+                            .keys()
+                            .asSequence()
+                            .mapNotNull { values.optJSONObject(it) }
+                            .firstOrNull { it.has("seriesDetail") && it.optBoolean("isSuccess", true) }
+                            ?: throw IOException("公开剧评格式已变化")
+                    }
+                require(detailData.getJSONObject("seriesDetail").optString("series_id") == series) {
+                    "剧评剧集不匹配"
+                }
+                val social = detailData.optJSONObject("seriesSocialInfo")
+                return JSONObject()
+                    .put("seriesID", series)
+                    .put("episodeID", episode)
+                    .put("reviews", list(social?.optJSONObject("reviews"), "series"))
+                    .put(
+                        "comments",
+                        list(
+                            data.optJSONObject("episodeSocialInfo")?.optJSONObject("reviews"),
+                            "episode",
+                        ),
+                    )
+                    .put("rating", social?.optDouble("rating", 0.0)?.takeIf { it.isFinite() } ?: 0.0)
+                    .put("ratingCount", social?.optLong("rating_count", 0)?.coerceAtLeast(0) ?: 0)
+                    .put("sourceURL", "https://hongguoduanju.com/player/$series/$episode")
+                    .put("limited", true)
+            } catch (e: JSONException) {
+                throw IOException("公开评论格式异常", e)
             }
-            val social = detailData.optJSONObject("seriesSocialInfo")
-            return JSONObject()
-                .put("seriesID", series)
-                .put("episodeID", episode)
-                .put("reviews", list(social?.optJSONObject("reviews"), "series"))
-                .put(
-                    "comments",
-                    list(
-                        data.optJSONObject("episodeSocialInfo")?.optJSONObject("reviews"),
-                        "episode",
-                    ),
-                )
-                .put("rating", social?.optDouble("rating", 0.0)?.takeIf { it.isFinite() } ?: 0.0)
-                .put("ratingCount", social?.optLong("rating_count", 0)?.coerceAtLeast(0) ?: 0)
-                .put("sourceURL", "https://hongguoduanju.com/player/$series/$episode")
-                .put("limited", true)
         }
     }
 }

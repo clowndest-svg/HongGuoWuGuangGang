@@ -487,6 +487,7 @@ class MobileAppTest {
         try {
             val activity = controller.get()
             val root = activity.window.decorView
+            activity.selectTab(MobileMainActivity.NavTab.FEED)
             val pagers = mutableListOf<androidx.viewpager2.widget.ViewPager2>()
             fun findPagers(v: android.view.View) {
                 if (v is androidx.viewpager2.widget.ViewPager2) pagers += v
@@ -509,8 +510,8 @@ class MobileAppTest {
             }
             collectTheater(root)
             assertTrue(recyclers.isNotEmpty())
-            val zhaoju = labels.first { it.text == "找剧" }
-            val rebo = labels.first { it.text == "热播榜" }
+            val zhaoju = labels.first { it.text == "推荐" }
+            val rebo = labels.first { it.text == "热门" }
             assertEquals(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, zhaoju.layoutParams.width)
             assertEquals(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, rebo.layoutParams.width)
             // 剧场页切入后输入框不得自动获焦弹软键盘，且无顶部覆盖式 banner

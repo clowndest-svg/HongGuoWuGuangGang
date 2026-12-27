@@ -51,6 +51,8 @@ internal class TheaterTabView(
         runtime.repository.searchAll(word, page, parallelTabs = true, skipBlockedWebsite = true)
     },
     private val rankSource: (RankBoard) -> RankSnapshot = { runtime.repository.rankSnapshot(it, fresh = false) },
+    private val onOpenProfile: (() -> Unit)? = null,
+    private val onToggleTheme: (() -> Unit)? = null,
 ) {
     private enum class Mode { DISCOVERY, RANKING, SEARCH }
 
@@ -129,6 +131,7 @@ internal class TheaterTabView(
 
     private lateinit var searchInput: EditText
     private lateinit var clearSearchBtn: ImageView
+    private var avatarBtn: TextView? = null
     private lateinit var suggestionStrip: HorizontalScrollView
     private lateinit var suggestionRow: LinearLayout
     internal lateinit var modeBar: LinearLayout
@@ -147,7 +150,7 @@ internal class TheaterTabView(
     private var destroyed = false
     private var failed = false
     private var restartSearch = false
-    private var cols = 3
+    private var cols = 2
     private var groups = emptyList<MobileSeriesOrganizer.SeriesGroup>()
     private var body = emptyList<TheaterRow>()
     private var topics = emptyList<String>()
@@ -202,37 +205,66 @@ internal class TheaterTabView(
         }
     }
 
+    fun refreshHeader() {
+        avatarBtn?.apply {
+            val signed = runtime.account.signedIn
+            val trimmed = runtime.account.profile?.nickname?.trim().orEmpty()
+            val initial = if (trimmed.isEmpty()) "红" else String(Character.toChars(trimmed.codePointAt(0)))
+            text = if (signed) initial else "登"
+            background = if (signed) MobileStyle.coralGradientBg(18, activity)
+            else MobileStyle.roundedBg(MobileStyle.accentBlue, 18, activity)
+        }
+    }
+
     private fun buildUi() {
         val dp = { v: Int -> MobileStyle.dp(activity, v) }
 
         val topArea = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(MobileStyle.bgPrimary)
-            setPadding(dp(12), dp(8), dp(12), dp(6))
+            setBackgroundColor(MobileStyle.bgCard)
+            setPadding(dp(12), dp(8), dp(12), dp(4))
             MobileStyle.applySystemBarInsets(this, applyTop = true, applyLeft = true, applyRight = true)
         }
 
-        // 圆润搜索胶囊栏
+        // 复刻哔哩哔哩安卓顶栏：左侧圆形头像 + 居中圆角浅灰搜索胶囊 + 右侧亮暗切换/小电视图标
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val avatar = TextView(activity).apply {
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(android.graphics.Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(10) }
+            setOnClickListener { onOpenProfile?.invoke() }
+        }
+        avatarBtn = avatar
+        refreshHeader()
+        headerRow.addView(avatar)
+
         val searchPill = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = MobileStyle.roundedBg(0xFF1A1E2A.toInt(), 22, activity, MobileStyle.border)
-            setPadding(dp(12), dp(4), dp(4), dp(4))
+            background = MobileStyle.roundedBg(MobileStyle.bgSurface, 20, activity, MobileStyle.border, 1)
+            setPadding(dp(11), dp(2), dp(4), dp(2))
+            minimumHeight = dp(36)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         searchPill.addView(ImageView(activity).apply {
-            setImageDrawable(MobileIcons.drawable(activity, MobileIcons.Kind.SEARCH, 18, MobileStyle.textSecondary))
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) }
+            setImageDrawable(MobileIcons.drawable(activity, MobileIcons.Kind.SEARCH, 16, MobileStyle.textMuted))
+            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) }
         })
         searchInput = EditText(activity).apply {
             filters = arrayOf(android.text.InputFilter.LengthFilter(80))
             hint = "搜短剧、演员、热门题材…"
-            textSize = 14f
+            textSize = 13.5f
             setSingleLine(true)
             background = null
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             setTextColor(MobileStyle.textPrimary)
             setHintTextColor(MobileStyle.textMuted)
-            setPadding(0, dp(6), dp(6), dp(6))
+            setPadding(0, dp(4), dp(4), dp(4))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH) {
@@ -263,8 +295,8 @@ internal class TheaterTabView(
         }
         clearSearchBtn = ImageView(activity).apply {
             visibility = View.GONE
-            setImageDrawable(MobileIcons.drawable(activity, MobileIcons.Kind.CLOSE, 16, MobileStyle.textSecondary))
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            setImageDrawable(MobileIcons.drawable(activity, MobileIcons.Kind.CLOSE, 15, MobileStyle.textSecondary))
+            setPadding(dp(5), dp(5), dp(5), dp(5))
             setOnClickListener {
                 pendingSuggestionRunnable?.let { main.removeCallbacks(it) }
                 searchInput.setText("")
@@ -280,13 +312,29 @@ internal class TheaterTabView(
         }
         searchPill.addView(searchInput)
         searchPill.addView(clearSearchBtn)
-        searchPill.addView(MobileStyle.button(activity, "搜索", primary = true) {
-            runSearch(searchInput.text.toString(), page = 1)
-        }.apply {
-            textSize = 13f
-            setPadding(dp(14), dp(6), dp(14), dp(6))
+        searchPill.addView(TextView(activity).apply {
+            text = "搜索"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(android.graphics.Color.WHITE)
+            background = MobileStyle.coralGradientBg(15, activity)
+            setPadding(dp(11), dp(4), dp(11), dp(4))
+            setOnClickListener { runSearch(searchInput.text.toString(), page = 1) }
         })
-        topArea.addView(searchPill)
+        headerRow.addView(searchPill)
+
+        if (onToggleTheme != null) {
+            val themeBtn = ImageView(activity).apply {
+                setImageDrawable(MobileIcons.drawable(activity, MobileIcons.Kind.THEME, 20, MobileStyle.accent))
+                setPadding(dp(6), dp(6), dp(6), dp(6))
+                contentDescription = if (MobileStyle.isDark) "切换亮白模式" else "切换暗夜模式"
+                layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(6) }
+                setOnClickListener { onToggleTheme.invoke() }
+            }
+            headerRow.addView(themeBtn)
+        }
+        topArea.addView(headerRow)
 
         suggestionRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -308,10 +356,12 @@ internal class TheaterTabView(
 
         recyclerView = RecyclerView(activity).apply {
             setBackgroundColor(MobileStyle.bgPrimary)
-            setPadding(dp(12), dp(6), dp(12), dp(18))
+            setPadding(dp(6), dp(6), dp(6), dp(18))
             MobileStyle.applySystemBarInsets(this, applyLeft = true, applyRight = true)
             addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                val count = ((v.width - v.paddingLeft - v.paddingRight) / dp(108)).coerceIn(2, 7)
+                val usable = v.width - v.paddingLeft - v.paddingRight
+                // 手机端复刻哔哩哔哩双列大气视频卡，平板端自动 3~5 列。
+                val count = if (usable < dp(560)) 2 else (usable / dp(170)).coerceIn(3, 5)
                 if (cols != count) {
                     cols = count
                     (layoutManager as? GridLayoutManager)?.spanCount = count
@@ -374,7 +424,7 @@ internal class TheaterTabView(
                 isSingleLine = true
                 maxLines = 1
                 ellipsize = null
-                setTextColor(if (selected) MobileStyle.textPrimary else MobileStyle.textSecondary)
+                setTextColor(if (selected) MobileStyle.accent else MobileStyle.textSecondary)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -389,7 +439,7 @@ internal class TheaterTabView(
             modeBar.addView(col)
         }
 
-        addTab("找剧", mode == Mode.DISCOVERY) {
+        addTab("推荐", mode == Mode.DISCOVERY) {
             hideKeyboard()
             if (mode != Mode.DISCOVERY) {
                 invalidateRequest()
@@ -398,7 +448,7 @@ internal class TheaterTabView(
                 if (discoveryItems.isEmpty()) loadDiscovery(reset = true) else renderContent()
             }
         }
-        addTab("热播榜", mode == Mode.RANKING) {
+        addTab("热门", mode == Mode.RANKING) {
             hideKeyboard()
             if (mode != Mode.RANKING) {
                 invalidateRequest()
@@ -947,7 +997,7 @@ internal class TheaterTabView(
         val actions = arrayOf("立即播放", "查看出品方更多作品", "加入/取消追剧", "投屏到局域网电视", "隐藏此剧")
         cancelAction()
         dialog = MobileStyle.showDialog(
-            AlertDialog.Builder(activity)
+            MobileStyle.dialogBuilder(activity)
                 .setTitle(series.title)
                 .setItems(actions) { _, which ->
                     when (which) {
@@ -984,7 +1034,7 @@ internal class TheaterTabView(
                     } else {
                         val names = works.map { it.title }.toTypedArray()
                         dialog = MobileStyle.showDialog(
-                            AlertDialog.Builder(activity)
+                            MobileStyle.dialogBuilder(activity)
                                 .setTitle("出品方：${producer.name}")
                                 .setItems(names) { _, idx -> runtime.openPlayer(activity, works[idx]) }
                                 .setNegativeButton("关闭", null),

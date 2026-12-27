@@ -21,6 +21,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.hongguotv.core.PhoneLogin
 import com.hongguotv.core.WebLogin
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
@@ -81,15 +82,31 @@ internal object MobileLoginDialog {
             worker.execute { if (id == generation) request() }
         }
 
-        fun cancel() { generation++ }
+        fun cancel() {
+            generation++
+            requesting = false
+            smsSent = false
+        }
+    }
+
+    internal fun statusTextColor(tone: Int, isDark: Boolean = MobileStyle.isDark): Int = when (tone) {
+        1 -> if (isDark) 0xFF6EE7B7.toInt() else 0xFF059669.toInt()
+        2 -> if (isDark) 0xFFFCA5A5.toInt() else 0xFFDC2626.toInt()
+        else -> if (isDark) 0xFF9EA5B8.toInt() else 0xFF61666D.toInt()
     }
 
     fun show(
         activity: Activity,
         accountManager: MobileAccountManager,
         onSuccess: () -> Unit,
+    ): AlertDialog = showInternal(activity, accountManager, onSuccess = onSuccess)
+
+    internal fun showInternal(
+        activity: Activity,
+        accountManager: MobileAccountManager,
+        worker: ExecutorService = Executors.newSingleThreadExecutor(),
+        onSuccess: () -> Unit,
     ): AlertDialog {
-        val worker = Executors.newSingleThreadExecutor()
         val main = Handler(Looper.getMainLooper())
         var webLogin: WebLogin? = null
         var phoneLogin: PhoneLogin? = null
@@ -221,16 +238,20 @@ internal object MobileLoginDialog {
             statusView.text = message
             when (tone) {
                 1 -> {
-                    statusBox.background = MobileStyle.roundedBg(0x1E34D399, 10, activity, 0x5534D399, 1)
-                    statusView.setTextColor(0xFF6EE7B7.toInt())
+                    val fill = if (MobileStyle.isDark) 0x1E34D399 else 0x1A059669
+                    val stroke = if (MobileStyle.isDark) 0x5534D399 else 0x55059669
+                    statusBox.background = MobileStyle.roundedBg(fill, 10, activity, stroke, 1)
+                    statusView.setTextColor(statusTextColor(1))
                 }
                 2 -> {
-                    statusBox.background = MobileStyle.roundedBg(0x1FF87171, 10, activity, 0x5CF87171, 1)
-                    statusView.setTextColor(0xFFFCA5A5.toInt())
+                    val fill = if (MobileStyle.isDark) 0x1FF87171 else 0x1ADC2626
+                    val stroke = if (MobileStyle.isDark) 0x5CF87171 else 0x55DC2626
+                    statusBox.background = MobileStyle.roundedBg(fill, 10, activity, stroke, 1)
+                    statusView.setTextColor(statusTextColor(2))
                 }
                 else -> {
                     statusBox.background = MobileStyle.roundedBg(MobileStyle.bgSurface, 10, activity, MobileStyle.border, 1)
-                    statusView.setTextColor(MobileStyle.textSecondary)
+                    statusView.setTextColor(statusTextColor(0))
                 }
             }
             quickSwitchQr.visibility = if (offerQrSwitch) View.VISIBLE else View.GONE
@@ -326,7 +347,7 @@ internal object MobileLoginDialog {
         countryBtn.setOnClickListener {
             val labels = regions.map { "${it.name}  +${it.code}" }.toTypedArray()
             MobileStyle.showDialog(
-                AlertDialog.Builder(activity)
+                MobileStyle.dialogBuilder(activity)
                     .setTitle("选择国家 / 地区区号")
                     .setItems(labels) { _, which ->
                         countryCode = regions[which].code
@@ -536,8 +557,11 @@ internal object MobileLoginDialog {
             )
         })
 
+        var currentMode: Mode? = null
         fun selectMode(mode: Mode) {
             val isSms = mode == Mode.SMS
+            if (isSms && currentMode == Mode.SMS) return
+            currentMode = mode
             tabSms.background = if (isSms) MobileStyle.roundedBg(MobileStyle.bgElevated, 8, activity, MobileStyle.border, 1) else null
             tabSms.setTextColor(if (isSms) MobileStyle.textPrimary else MobileStyle.textSecondary)
             tabSms.typeface = if (isSms) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
@@ -549,6 +573,9 @@ internal object MobileLoginDialog {
             smsPane.visibility = if (isSms) View.VISIBLE else View.GONE
             qrPane.visibility = if (!isSms) View.VISIBLE else View.GONE
             if (isSms) {
+                session.cancel()
+                cancelPendingNetwork()
+                if (dialog?.isShowing == true) refreshCountdown()
                 setStatus("输入手机号获取官方短信验证码，支持大陆及常用境外号码", tone = 0)
             } else {
                 appJumpBtn.performClick()
@@ -567,7 +594,7 @@ internal object MobileLoginDialog {
             isVerticalScrollBarEnabled = false
             addView(cardRoot)
         }
-        dialog = AlertDialog.Builder(activity)
+        dialog = MobileStyle.dialogBuilder(activity)
             .setView(scroller)
             .setOnDismissListener {
                 session.cancel()

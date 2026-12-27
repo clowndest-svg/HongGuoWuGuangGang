@@ -10,7 +10,9 @@ import com.hongguotv.core.AccountCredentials
 import com.hongguotv.core.PlaybackSpeed
 import com.hongguotv.core.Series
 import com.hongguotv.core.VideoFrameMode
+import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -60,8 +62,12 @@ internal data class MobileHistoryItem(
 internal class MobilePrefsStore(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("hongguo_mobile_prefs_v1", Context.MODE_PRIVATE)
+    private val themePrefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(THEME_PREFS_NAME, Context.MODE_PRIVATE)
 
     companion object {
+        const val THEME_PREFS_NAME = "hongguo_mobile_theme"
+        private const val KEY_DARK_THEME = "bili_dark_theme"
         val qualityOptions = listOf(1080, 720, 480)
         val skipOptions = listOf(0, 5, 10, 15, 20)
         private val mutationLock = Any()
@@ -69,6 +75,7 @@ internal class MobilePrefsStore(context: Context) {
         @Volatile private var pendingHidden: Pair<SharedPreferences, List<Series>>? = null
         private const val MAX_BOOKMARKS = 100
         private const val MAX_HISTORY = 120
+        internal const val MAX_SERIES_OVERRIDES = 200
         // 跨页面、跨 Store 按提交顺序读写。队列内不等待主线程，也不嵌套排队。
         private val historyWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
             Thread(r, "hg-mobile-history").apply { isDaemon = true }
@@ -109,6 +116,20 @@ internal class MobilePrefsStore(context: Context) {
         get() = prefs.getBoolean("danmaku_enabled", true)
         set(value) = prefs.edit().putBoolean("danmaku_enabled", value).apply()
 
+    var darkTheme: Boolean
+        get() {
+            if (themePrefs.contains(KEY_DARK_THEME)) {
+                return themePrefs.getBoolean(KEY_DARK_THEME, false)
+            }
+            // 仅首次未写入轻量主题文件时回退读取旧配置并迁移，避免冷启动阻塞在全量 JSON 偏好上。
+            val legacy = prefs.getBoolean(KEY_DARK_THEME, false)
+            themePrefs.edit().putBoolean(KEY_DARK_THEME, legacy).apply()
+            return legacy
+        }
+        set(value) {
+            themePrefs.edit().putBoolean(KEY_DARK_THEME, value).apply()
+        }
+
     var defaultFrameMode: VideoFrameMode
         get() = VideoFrameMode.fromStored(prefs.getString("default_frame_mode", null))
         set(value) = prefs.edit().putString("default_frame_mode", value.name).apply()
@@ -136,41 +157,122 @@ internal class MobilePrefsStore(context: Context) {
         get() = prefs.getLong("prompted_update_vc", 0L)
         set(value) = prefs.edit().putLong("prompted_update_vc", value).apply()
 
+    @Volatile private var overridesCache: Pair<String?, Map<String, MobileSeriesOverride>>? = null
+    private val overrideAccessLock = Any()
+    private val overrideAccessOrder = LinkedHashMap<String, Unit>(32, 0.75f, true)
+
     fun seriesOverride(seriesId: String): MobileSeriesOverride? {
         if (seriesId.isBlank()) return null
-        val o = readOverrides().optJSONObject(seriesId) ?: return null
-        val intro = if (o.has("intro")) o.optInt("intro").takeIf { it in skipOptions } else null
-        val outro = if (o.has("outro")) o.optInt("outro").takeIf { it in skipOptions } else null
-        val speed = if (o.has("speed")) PlaybackSpeed.normalize(o.optDouble("speed", 1.0).toFloat()) else null
-        val frameMode = VideoFrameMode.fromStoredOrNull(o.optString("frameMode").takeIf { it.isNotBlank() })
-        return MobileSeriesOverride(intro, outro, speed, frameMode).takeIf {
-            it.skipIntroSeconds != null || it.skipOutroSeconds != null || it.speed != null || it.frameMode != null
+        val value = readOverridesMap()[seriesId] ?: return null
+        synchronized(overrideAccessLock) {
+            overrideAccessOrder[seriesId] = Unit
         }
+        return value
     }
 
     fun saveSeriesOverride(seriesId: String, value: MobileSeriesOverride?): Unit = synchronized(mutationLock) {
         if (seriesId.isBlank()) return@synchronized
-        val root = readOverrides()
-        if (value == null || (value.skipIntroSeconds == null && value.skipOutroSeconds == null &&
-                value.speed == null && value.frameMode == null)
-        ) {
-            root.remove(seriesId)
-        } else {
-            val row = JSONObject()
-            value.skipIntroSeconds?.let { row.put("intro", it) }
-            value.skipOutroSeconds?.let { row.put("outro", it) }
-            value.speed?.let { row.put("speed", PlaybackSpeed.normalize(it).toDouble()) }
-            value.frameMode?.let { row.put("frameMode", it.name) }
-            root.put(seriesId, row)
+        val map = LinkedHashMap(readOverridesMap())
+        val touchedKeys = synchronized(overrideAccessLock) { overrideAccessOrder.keys.toList() }
+        for (key in touchedKeys) {
+            val existing = map.remove(key)
+            if (existing != null) map[key] = existing
         }
-        prefs.edit().putString("series_overrides", root.toString()).apply()
+        val normalized = value?.let {
+            MobileSeriesOverride(
+                skipIntroSeconds = it.skipIntroSeconds?.takeIf { sec -> sec in skipOptions },
+                skipOutroSeconds = it.skipOutroSeconds?.takeIf { sec -> sec in skipOptions },
+                speed = it.speed?.let(PlaybackSpeed::normalize),
+                frameMode = it.frameMode,
+            )
+        }?.takeIf {
+            it.skipIntroSeconds != null || it.skipOutroSeconds != null || it.speed != null || it.frameMode != null
+        }
+        if (normalized == null) {
+            map.remove(seriesId)
+            synchronized(overrideAccessLock) { overrideAccessOrder.remove(seriesId) }
+        } else {
+            map.remove(seriesId)
+            map[seriesId] = normalized
+            synchronized(overrideAccessLock) { overrideAccessOrder[seriesId] = Unit }
+        }
+        while (map.size > MAX_SERIES_OVERRIDES) {
+            val eldest = map.entries.iterator()
+            if (!eldest.hasNext()) break
+            val evictedKey = eldest.next().key
+            eldest.remove()
+            synchronized(overrideAccessLock) { overrideAccessOrder.remove(evictedKey) }
+        }
+        val root = JSONObject()
+        var seq = 1L
+        for ((id, item) in map) {
+            val row = JSONObject()
+            item.skipIntroSeconds?.let { row.put("intro", it) }
+            item.skipOutroSeconds?.let { row.put("outro", it) }
+            item.speed?.let { row.put("speed", it.toDouble()) }
+            item.frameMode?.let { row.put("frameMode", it.name) }
+            row.put("seq", seq++)
+            root.put(id, row)
+        }
+        val snapshot = java.util.Collections.unmodifiableMap(LinkedHashMap(map))
+        val raw = root.toString()
+        synchronized(this) {
+            prefs.edit().putString("series_overrides", raw).apply()
+            overridesCache = raw to snapshot
+        }
     }
 
-    private fun readOverrides(): JSONObject =
-        runCatching { JSONObject(prefs.getString("series_overrides", null) ?: "{}") }.getOrDefault(JSONObject())
+    internal fun seriesOverrideCount(): Int = readOverridesMap().size
+
+    private fun readOverridesMap(): Map<String, MobileSeriesOverride> {
+        val raw = prefs.getString("series_overrides", null)
+        overridesCache?.takeIf { it.first == raw }?.let { return it.second }
+        synchronized(this) {
+            overridesCache?.takeIf { it.first == raw }?.let { return it.second }
+        }
+        val parsed = java.util.Collections.unmodifiableMap(parseOverrides(raw))
+        synchronized(this) {
+            if (prefs.getString("series_overrides", null) == raw) overridesCache = raw to parsed
+        }
+        return parsed
+    }
+
+    private fun parseOverrides(raw: String?): LinkedHashMap<String, MobileSeriesOverride> {
+        if (raw.isNullOrBlank()) return LinkedHashMap()
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return LinkedHashMap()
+        val entries = mutableListOf<Triple<String, Long, MobileSeriesOverride>>()
+        var fallbackOrder = 0L
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val id = keys.next()
+            if (id.isBlank()) continue
+            val o = root.optJSONObject(id) ?: continue
+            val intro = if (o.has("intro")) o.optInt("intro").takeIf { it in skipOptions } else null
+            val outro = if (o.has("outro")) o.optInt("outro").takeIf { it in skipOptions } else null
+            val speed = if (o.has("speed")) PlaybackSpeed.normalize(o.optDouble("speed", 1.0).toFloat()) else null
+            val frameMode = VideoFrameMode.fromStoredOrNull(o.optString("frameMode").takeIf { it.isNotBlank() })
+            val parsed = MobileSeriesOverride(intro, outro, speed, frameMode).takeIf {
+                it.skipIntroSeconds != null || it.skipOutroSeconds != null || it.speed != null || it.frameMode != null
+            } ?: continue
+            val seq = if (o.has("seq")) o.optLong("seq", ++fallbackOrder) else ++fallbackOrder
+            entries += Triple(id, seq, parsed)
+        }
+        entries.sortBy { it.second }
+        val keep = if (entries.size > MAX_SERIES_OVERRIDES) {
+            entries.subList(entries.size - MAX_SERIES_OVERRIDES, entries.size)
+        } else {
+            entries
+        }
+        val result = LinkedHashMap<String, MobileSeriesOverride>(keep.size * 2)
+        for ((id, _, item) in keep) {
+            result[id] = item
+        }
+        return result
+    }
 
     @Volatile private var favoriteCache: Pair<String?, List<Series>>? = null
     @Volatile private var hiddenCache: Pair<String?, List<Series>>? = null
+    @Volatile private var bookmarksCache: Pair<String?, List<MobileBookmark>>? = null
 
     fun localFavorites(): List<Series> {
         val raw = prefs.getString("local_favorites", null)
@@ -296,7 +398,20 @@ internal class MobilePrefsStore(context: Context) {
     }
 
     fun bookmarks(): List<MobileBookmark> {
-        val raw = prefs.getString("bookmarks", null) ?: return emptyList()
+        val raw = prefs.getString("bookmarks", null)
+        bookmarksCache?.takeIf { it.first == raw }?.let { return it.second }
+        synchronized(this) {
+            bookmarksCache?.takeIf { it.first == raw }?.let { return it.second }
+        }
+        val snapshot = java.util.Collections.unmodifiableList(parseBookmarks(raw))
+        synchronized(this) {
+            if (prefs.getString("bookmarks", null) == raw) bookmarksCache = raw to snapshot
+        }
+        return snapshot
+    }
+
+    private fun parseBookmarks(raw: String?): List<MobileBookmark> {
+        if (raw.isNullOrBlank()) return emptyList()
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         return buildList {
             for (i in 0 until arr.length()) {
@@ -337,8 +452,9 @@ internal class MobilePrefsStore(context: Context) {
     }
 
     private fun saveBookmarks(list: List<MobileBookmark>) {
+        val snapshot = java.util.Collections.unmodifiableList(list.toList())
         val arr = JSONArray()
-        list.forEach { b ->
+        snapshot.forEach { b ->
             arr.put(
                 JSONObject()
                     .put("series", b.series.toJson())
@@ -348,7 +464,11 @@ internal class MobilePrefsStore(context: Context) {
                     .put("createdAt", b.createdAt)
             )
         }
-        prefs.edit().putString("bookmarks", arr.toString()).apply()
+        val raw = arr.toString()
+        synchronized(this) {
+            prefs.edit().putString("bookmarks", raw).apply()
+            bookmarksCache = raw to snapshot
+        }
     }
 
     fun hiddenSeries(): List<Series> {
@@ -397,74 +517,114 @@ internal class MobilePrefsStore(context: Context) {
         }
     }
 
-    fun detectNewlyOnlineReservations(onlineIds: Set<String>, owner: String = ""): Set<String> {
-        val pending = prefs.getStringSet("pending_reservations:$owner", emptySet()).orEmpty()
-        val seen = prefs.getStringSet("seen_online_reservations:$owner", emptySet()).orEmpty()
-        return (pending intersect onlineIds) - seen
-    }
+    fun detectNewlyOnlineReservations(onlineIds: Set<String>, owner: String = ""): Set<String> =
+        synchronized(mutationLock) {
+            val pending = prefs.getStringSet("pending_reservations:$owner", emptySet()).orEmpty()
+            val seen = prefs.getStringSet("seen_online_reservations:$owner", emptySet()).orEmpty()
+            (pending intersect onlineIds) - seen
+        }
 
-    fun forgetReservation(owner: String, id: String) {
+    fun forgetReservation(owner: String, id: String) = synchronized(mutationLock) {
         val key = "pending_reservations:$owner"
-        prefs.edit().putStringSet(key, prefs.getStringSet(key, emptySet()).orEmpty() - id).apply()
+        val next = prefs.getStringSet(key, emptySet()).orEmpty().toHashSet()
+        next.remove(id)
+        prefs.edit().putStringSet(key, next).apply()
     }
 
-    fun trackPendingReservations(pendingIds: Set<String>, owner: String = "") {
-        prefs.edit().putStringSet("pending_reservations:$owner", pendingIds.toSet()).apply()
+    fun trackPendingReservations(pendingIds: Set<String>, owner: String = "") = synchronized(mutationLock) {
+        prefs.edit().putStringSet("pending_reservations:$owner", pendingIds.toHashSet()).apply()
     }
 
     // 保留尚未翻到的预约和未读提醒，只有明确查看后才消费。
-    fun updateReservations(owner: String, pending: Set<String>, online: Set<String>): Set<String> {
-        val previous = prefs.getStringSet("pending_reservations:$owner", emptySet()).orEmpty()
-        val alerts = detectNewlyOnlineReservations(online, owner)
-        trackPendingReservations(previous + (pending - online), owner)
-        return alerts
-    }
+    fun updateReservations(owner: String, pending: Set<String>, online: Set<String>): Set<String> =
+        synchronized(mutationLock) {
+            val previous = prefs.getStringSet("pending_reservations:$owner", emptySet()).orEmpty()
+            val alerts = detectNewlyOnlineReservations(online, owner)
+            trackPendingReservations(previous + (pending - online), owner)
+            alerts
+        }
 
-    fun markOnlineReservationsSeen(onlineIds: Set<String>, owner: String = "") {
+    fun markOnlineReservationsSeen(onlineIds: Set<String>, owner: String = "") = synchronized(mutationLock) {
         val key = "seen_online_reservations:$owner"
         val pendingKey = "pending_reservations:$owner"
-        prefs.edit().putStringSet(key, prefs.getStringSet(key, emptySet()).orEmpty() + onlineIds)
-            .putStringSet(pendingKey, prefs.getStringSet(pendingKey, emptySet()).orEmpty() - onlineIds).apply()
+        val nextSeen = prefs.getStringSet(key, emptySet()).orEmpty().toHashSet().apply { addAll(onlineIds) }
+        val nextPending = prefs.getStringSet(pendingKey, emptySet()).orEmpty().toHashSet().apply { removeAll(onlineIds) }
+        prefs.edit()
+            .putStringSet(key, nextSeen)
+            .putStringSet(pendingKey, nextPending)
+            .apply()
     }
 }
 
 /** Android Keystore AES-GCM 加密账户存储，不泄露 Cookie 或凭证明文。 */
-internal class MobileAccountStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("mobile_cloud_account_secure", Context.MODE_PRIVATE)
-    private val alias = "hongguotv.mobile.account.v1"
-
-    private fun key(): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(alias, null) as? SecretKey)?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-            init(
-                KeyGenParameterSpec.Builder(
-                    alias,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-                )
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .build()
-            )
-        }.generateKey()
+internal class MobileAccountStore internal constructor(
+    context: Context,
+    private val keyProvider: KeyProvider = AndroidKeyStoreKeyProvider("hongguotv.mobile.account.v1"),
+) {
+    internal interface KeyProvider {
+        fun getOrCreateKey(): SecretKey
+        fun resetKey(): SecretKey
     }
+
+    private class AndroidKeyStoreKeyProvider(private val alias: String) : KeyProvider {
+        private fun loadStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+        private fun generateKey(): SecretKey =
+            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+                init(
+                    KeyGenParameterSpec.Builder(
+                        alias,
+                        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                    )
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .build()
+                )
+            }.generateKey()
+
+        override fun getOrCreateKey(): SecretKey {
+            val store = loadStore()
+            (store.getKey(alias, null) as? SecretKey)?.let { return it }
+            return generateKey()
+        }
+
+        override fun resetKey(): SecretKey {
+            runCatching {
+                val store = loadStore()
+                if (store.containsAlias(alias)) store.deleteEntry(alias)
+            }
+            return generateKey()
+        }
+    }
+
+    private val prefs = context.applicationContext.getSharedPreferences("mobile_cloud_account_secure", Context.MODE_PRIVATE)
 
     fun read(): AccountCredentials? = runCatching {
         val raw = prefs.getString("session", null) ?: return null
         val bytes = Base64.decode(raw, Base64.NO_WRAP)
         require(bytes.size >= 28)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
+        cipher.init(Cipher.DECRYPT_MODE, keyProvider.getOrCreateKey(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
         val plain = cipher.doFinal(bytes.copyOfRange(12, bytes.size))
         AccountCredentials.fromJson(String(plain, Charsets.UTF_8))
     }.getOrNull()
 
-    fun encrypt(credentials: AccountCredentials): String {
+    private fun encryptWithKey(credentials: AccountCredentials, secretKey: SecretKey): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key())
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
         val iv = cipher.iv
         val encoded = iv + cipher.doFinal(credentials.toJson().toByteArray(Charsets.UTF_8))
         return Base64.encodeToString(encoded, Base64.NO_WRAP)
+    }
+
+    fun encrypt(credentials: AccountCredentials): String {
+        return try {
+            encryptWithKey(credentials, keyProvider.getOrCreateKey())
+        } catch (err: Exception) {
+            if (err !is GeneralSecurityException && err !is ProviderException) throw err
+            // Keystore 别名失效或损坏时执行一次性删除重建并重试，避免用户被永久锁死在登录外。
+            encryptWithKey(credentials, keyProvider.resetKey())
+        }
     }
 
     fun save(encoded: String) {

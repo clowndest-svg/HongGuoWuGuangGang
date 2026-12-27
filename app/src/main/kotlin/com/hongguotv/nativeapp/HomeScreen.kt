@@ -132,20 +132,25 @@ class HomeScreen(
             override fun requestChildFocus(child: View, focused: View) {
                 super.requestChildFocus(child, focused)
                 if (focused.tag?.toString()?.startsWith("home:spotlight:") == true) {
-                    // Arrow navigation can calculate its scroll before the new child owns focus.
-                    // Run after that native scroll and replace any in-flight shelf animation.
-                    post {
-                        if (focused.hasFocus()) leading?.let { smoothScrollTo(0, it.top) }
+                    val targetTop = leading?.top ?: 0
+                    // 已在顶部时不再触发冗余平滑滚动，避免顶部按向下键画面跳动。
+                    if (scrollY != targetTop) {
+                        post {
+                            if (focused.hasFocus()) leading?.let {
+                                if (scrollY != it.top) smoothScrollTo(0, it.top)
+                            }
+                        }
                     }
                 }
             }
 
             override fun computeScrollDeltaToGetChildRectOnScreen(rect: Rect): Int {
                 val section = leading?.takeIf { it.hasFocus() }
-                // The action buttons sit at the bottom of the banner. Reveal its title and
-                // artwork too, including native focus scrolls after layout/restoration.
-                val visible = if (section != null)
-                    Rect(rect.left, section.top, rect.right, section.bottom) else rect
+                // 获焦时将滚动目标扩展为整段精选舞台或整排货架块（含分区标题），
+                // 由 ScrollView 单次平滑滚动到位，避免与外部 reveal() 双重拉扯。
+                val block = section ?: rows.firstOrNull { row -> row.block.hasFocus() }?.block
+                val visible = if (block != null)
+                    Rect(rect.left, block.top, rect.right, block.bottom) else rect
                 return super.computeScrollDeltaToGetChildRectOnScreen(visible)
             }
         }.apply {
@@ -162,7 +167,14 @@ class HomeScreen(
     private var sideEntry: View? = null
     private var leading: HomeSpotlight? = null
 
-    internal fun setLeadingSection(view: HomeSpotlight?) { leading = view }
+    internal fun setLeadingSection(view: HomeSpotlight?) {
+        leading = view
+        view?.onCardFocused = { tagKey ->
+            lastFocus = tagKey
+            lastRow = null
+            remember(tagKey)
+        }
+    }
 
     fun setSideEntry(view: View) { sideEntry = view }
     private var lastRow: String? = null
@@ -300,9 +312,9 @@ class HomeScreen(
                 val rowCards = mutableListOf<Card>()
                 fun addCard(entry: Entry?, moreAction: (() -> Unit)? = null) {
                     val width =
-                        ((resources.displayMetrics.widthPixels - dp(160) - dp(56)) / 5)
+                        ((resources.displayMetrics.widthPixels - dp(44) - dp(64)) / 5)
                             .toInt()
-                            .coerceAtLeast(dp(100))
+                            .coerceAtLeast(dp(110))
                     val key =
                         if (entry != null) "${shelf.key}:${entry.series.id}"
                         else "${shelf.key}:more"
@@ -390,10 +402,6 @@ class HomeScreen(
                             card.entry?.let { selected(it.series, it.label) }
                             if (!restoring) {
                                 loadNearbySelection()
-                                if (lastRow != shelf.key)
-                                    scroll.post {
-                                        if (revision == ticket && view.hasFocus()) reveal(block)
-                                    }
                             }
                             lastRow = shelf.key
                         }
@@ -430,18 +438,18 @@ class HomeScreen(
                 }
             contents.addView(next, LayoutParams(-1, -2).apply { topMargin = dp(8) })
             footer += next
-            next.nextFocusLeftId = sideEntry?.id ?: next.id
+            next.nextFocusLeftId = next.id
             return next
         }
         more?.let { moreButton = footerAction("更多热门  ›", "home:more", it) }
         refresh?.let { footerAction("刷新首页", "home:refresh", it) }
         rows.forEachIndexed { i, row ->
             row.cards.forEachIndexed { j, card ->
-                card.view.nextFocusLeftId = if (j == 0) sideEntry?.id ?: card.view.id else row.cards[j - 1].view.id
+                card.view.nextFocusLeftId = if (j == 0) card.view.id else row.cards[j - 1].view.id
                 card.view.nextFocusRightId =
                     row.cards[(j + 1).coerceAtMost(row.cards.lastIndex)].view.id
                 card.view.nextFocusUpId =
-                    if (i == 0) leading?.play?.id ?: top.id
+                    if (i == 0) leading?.bottomEntry()?.id ?: top.id
                     else rows[i - 1].cards[j.coerceAtMost(rows[i - 1].cards.lastIndex)].view.id
                 card.view.nextFocusDownId =
                     if (i == rows.lastIndex) footer.firstOrNull()?.id ?: card.view.id
@@ -456,11 +464,7 @@ class HomeScreen(
         }
         leading?.let { section ->
             val below = rows.firstOrNull()?.cards?.firstOrNull()?.view?.id ?: moreButton?.id ?: contents.findViewWithTag<View>("home:refresh")?.id ?: top.id
-            for (action in listOf(section.play, section.detail)) {
-                action.nextFocusUpId = top.id
-                action.nextFocusDownId = below
-            }
-            section.play.nextFocusLeftId = sideEntry?.id ?: section.play.id
+            section.wireVerticalNavigation(top.id, below)
         }
         top.nextFocusDownId = firstId()
         val preferred = focus.ifBlank { previous?.focus.orEmpty() }
@@ -494,8 +498,8 @@ class HomeScreen(
 
     private fun target(key: String, position: Position?): View {
         leading?.let {
-            if (key == "home:spotlight:detail") return it.detail
-            if (key == "home:spotlight:play" || key.isBlank() && position == null) return it.play
+            it.cardByTag(key)?.let { found -> return found }
+            if (key.isBlank() && position == null) return it.firstEntry()
         }
         if (key == "home:refresh") contents.findViewWithTag<View>(key)?.let { return it }
         if (key == "home:more")
@@ -545,16 +549,13 @@ class HomeScreen(
     }
 
     private fun reveal(block: View, smooth: Boolean = true) {
-        val target =
-            if (smooth) block.top
-            else
-                when {
-                    block.top < scroll.scrollY -> block.top
-                    block.bottom > scroll.scrollY + scroll.height ->
-                        if (block.height >= scroll.height) block.top
-                        else block.bottom - scroll.height
-                    else -> scroll.scrollY
-                }.coerceAtLeast(0)
+        val target = when {
+            block.top < scroll.scrollY -> block.top
+            block.bottom > scroll.scrollY + scroll.height ->
+                if (block.height >= scroll.height) block.top
+                else block.bottom - scroll.height
+            else -> scroll.scrollY
+        }.coerceAtLeast(0)
         if (target != scroll.scrollY) {
             if (smooth) scroll.smoothScrollTo(0, target) else scroll.scrollTo(0, target)
         }
@@ -562,6 +563,8 @@ class HomeScreen(
 
     private fun loadNearbySelection() {
         if (restoring) return
+        // 预先铺满前两排可见货架封面，避免遥控器刚向下滑动时才临时刷出下方图文。
+        rows.take(2).forEach { it.cards.take(6).forEach(::requestCover) }
         val row =
             rows.indexOfFirst { it.cards.any { card -> card.key == lastFocus } }.coerceAtLeast(0)
         val column =
@@ -643,5 +646,5 @@ class HomeScreen(
         }
     }
 
-    fun firstId() = leading?.play?.id ?: rows.firstOrNull()?.cards?.firstOrNull()?.view?.id ?: moreButton?.id ?: contents.findViewWithTag<View>("home:refresh")?.id ?: top.id
+    fun firstId() = leading?.firstEntry()?.id ?: rows.firstOrNull()?.cards?.firstOrNull()?.view?.id ?: moreButton?.id ?: contents.findViewWithTag<View>("home:refresh")?.id ?: top.id
 }

@@ -4,6 +4,10 @@ package com.hongguotv.core
 // 请求生命周期管理：跟踪当前任务的网络请求，在任务取消时释放对应请求。
 
 import java.io.IOException
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.Call
 import okhttp3.Response
 
@@ -12,20 +16,32 @@ class RequestScope {
     private var cancelled = false
     private val calls = mutableSetOf<Call>()
 
-    @Synchronized
     fun cancel() {
-        cancelled = true
-        calls.forEach { it.cancel() }
-        calls.clear()
+        val snapshot = synchronized(this) {
+            cancelled = true
+            if (calls.isEmpty()) return
+            calls.toList().also { calls.clear() }
+        }
+        cancelExecutor.execute {
+            for (call in snapshot) {
+                runCatching { call.cancel() }
+            }
+        }
     }
 
-    @Synchronized
     private fun attach(call: Call) {
-        if (cancelled || Thread.currentThread().isInterrupted) {
-            call.cancel()
+        val rejected = synchronized(this) {
+            if (cancelled || Thread.currentThread().isInterrupted) {
+                true
+            } else {
+                calls += call
+                false
+            }
+        }
+        if (rejected) {
+            cancelExecutor.execute { runCatching { call.cancel() } }
             throw IOException("请求已取消")
         }
-        calls += call
     }
 
     @Synchronized
@@ -45,6 +61,17 @@ class RequestScope {
     }
 
     companion object {
+        private val cancelThreadId = AtomicInteger(0)
+        private val cancelExecutor = ThreadPoolExecutor(
+            2,
+            4,
+            30L,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue(),
+        ) { task ->
+            Thread(task, "hg-request-cancel-${cancelThreadId.incrementAndGet()}").apply { isDaemon = true }
+        }.apply { allowCoreThreadTimeOut(true) }
+
         private val current = ThreadLocal<RequestScope>()
         private val deadline = ThreadLocal<Long>()
 

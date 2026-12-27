@@ -38,6 +38,7 @@ class ArtworkLoader(context: Context) {
         const val PRIORITY_PREFETCH = 2
         private const val MAX_PENDING = 24
         private const val MAX_BYTES = 4 * 1024 * 1024
+        private const val MAX_OOM_RETRIES = 3
     }
 
     private data class Key(
@@ -45,6 +46,7 @@ class ArtworkLoader(context: Context) {
         val width: Int,
         val height: Int,
         val crop: Boolean = false,
+        val maxEdgePx: Int = 1024,
     )
 
     private class Binding(
@@ -54,11 +56,14 @@ class ArtworkLoader(context: Context) {
         var priority: Int,
         val width: Int,
         val height: Int,
+        val maxEdgePx: Int,
+        var retainedPrevious: Boolean = false,
     ) {
         val view = WeakReference(view)
         var key: Key? = null
         var applied: Key? = null
         var failed: Key? = null
+        var oomRetries: Int = 0
         lateinit var layout: View.OnLayoutChangeListener
         lateinit var attach: View.OnAttachStateChangeListener
     }
@@ -116,15 +121,19 @@ class ArtworkLoader(context: Context) {
         priority: Int = PRIORITY_VISIBLE,
         widthPx: Int = 0,
         heightPx: Int = 0,
+        keepPrevious: Boolean = false,
+        maxEdgePx: Int = 1024,
     ) {
         if (closed) return
+        val cappedEdge = maxEdgePx.coerceIn(128, 1024)
         val previous = bindings[view]
         if (
             previous != null &&
                 previous.owner == owner &&
                 previous.url == url &&
                 previous.width == widthPx &&
-                previous.height == heightPx
+                previous.height == heightPx &&
+                previous.maxEdgePx == cappedEdge
         ) {
             previous.priority = priority.coerceIn(PRIORITY_FOCUSED, PRIORITY_PREFETCH)
             previous.failed = null
@@ -132,7 +141,8 @@ class ArtworkLoader(context: Context) {
             return
         }
         if (previous != null) unbind(previous)
-        view.setImageDrawable(null)
+        val retainedPrevious = keepPrevious && url.isNotBlank() && view.drawable != null
+        if (!keepPrevious || url.isBlank()) view.setImageDrawable(null)
         if (url.isBlank()) return
         val binding =
             Binding(
@@ -142,6 +152,8 @@ class ArtworkLoader(context: Context) {
                 priority.coerceIn(PRIORITY_FOCUSED, PRIORITY_PREFETCH),
                 widthPx,
                 heightPx,
+                cappedEdge,
+                retainedPrevious,
             )
         binding.layout =
             View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> request(binding) }
@@ -152,7 +164,7 @@ class ArtworkLoader(context: Context) {
                 }
 
                 override fun onViewDetachedFromWindow(v: View) {
-                    unbind(binding)
+                    if (closed || binding.owner != owner) unbind(binding) else detachJob(binding)
                 }
             }
         bindings[view] = binding
@@ -173,7 +185,7 @@ class ArtworkLoader(context: Context) {
         if (width <= 0 || height <= 0) return
         // A malformed layout cannot ask an old TV to allocate a full-screen, multi-megapixel
         // thumbnail.
-        val scale = min(1.0, 1024.0 / max(width, height))
+        val scale = min(1.0, binding.maxEdgePx.toDouble() / max(width, height))
         val crop = view.scaleType == ImageView.ScaleType.CENTER_CROP
         val key =
             Key(
@@ -181,16 +193,20 @@ class ArtworkLoader(context: Context) {
                 max(1, (width * scale).toInt()),
                 max(1, (height * scale).toInt()),
                 crop,
+                binding.maxEdgePx,
             )
         if (binding.key != key) {
             detachJob(binding)
             binding.key = key
             binding.failed = null
+            binding.oomRetries = 0
         }
         if (binding.applied == key || binding.failed == key) return
         cache.get(key)?.let { bitmap ->
             view.setImageBitmap(bitmap)
             binding.applied = key
+            binding.retainedPrevious = false
+            binding.oomRetries = 0
             return
         }
         var cancelled: Job? = null
@@ -206,7 +222,7 @@ class ArtworkLoader(context: Context) {
             }
             if (pending.size >= MAX_PENDING) {
                 val worst =
-                    pending.maxWithOrNull(compareBy<Job> { it.priority }.thenBy { -it.order })!!
+                    pending.maxWithOrNull(compareBy<Job> { it.priority }.thenBy { it.order })!!
                 if (worst.priority < binding.priority) return
                 cancelLocked(worst)
                 cancelled = worst
@@ -350,12 +366,14 @@ class ArtworkLoader(context: Context) {
                 } catch (_: InterruptedException) {
                     return
                 } ?: return
+            var transientOom = false
             val bitmap =
                 try {
                     if (job.cancelled) null else cache.get(job.key) ?: fetch(job)
                 } catch (_: Exception) {
                     null
                 } catch (_: OutOfMemoryError) {
+                    transientOom = true
                     cache.evictAll()
                     null
                 }
@@ -376,7 +394,17 @@ class ArtworkLoader(context: Context) {
                                 if (bitmap != null) {
                                     view.setImageBitmap(bitmap)
                                     binding.applied = job.key
-                                } else binding.failed = job.key
+                                    binding.retainedPrevious = false
+                                    binding.oomRetries = 0
+                                } else {
+                                    if (!transientOom || ++binding.oomRetries >= MAX_OOM_RETRIES) {
+                                        binding.failed = job.key
+                                    }
+                                    if (binding.retainedPrevious) {
+                                        view.setImageDrawable(null)
+                                        binding.retainedPrevious = false
+                                    }
+                                }
                             }
                         }
                         if (!refillPosted) {
@@ -460,51 +488,89 @@ class ArtworkLoader(context: Context) {
         return bounds.takeIf { it.outWidth in 1..32768 && it.outHeight in 1..32768 }
     }
 
+    internal data class DecodePlan(
+        val targetWidth: Int,
+        val targetHeight: Int,
+        val inSampleSize: Int,
+        val config: Bitmap.Config,
+    )
+
+    internal fun planDecode(
+        outWidth: Int,
+        outHeight: Int,
+        targetWidth: Int,
+        targetHeight: Int,
+        crop: Boolean,
+        maxEdgePx: Int,
+    ): DecodePlan? {
+        if (outWidth !in 1..32768 || outHeight !in 1..32768) return null
+        val targetScale =
+            if (crop)
+                max(
+                    targetWidth.toDouble() / outWidth,
+                    targetHeight.toDouble() / outHeight,
+                )
+            else
+                min(
+                    targetWidth.toDouble() / outWidth,
+                    targetHeight.toDouble() / outHeight,
+                )
+        val maxEdge = maxEdgePx.coerceIn(128, 1024)
+        val fit =
+            min(
+                1.0,
+                min(targetScale, maxEdge.toDouble() / max(outWidth, outHeight)),
+            )
+        val width = max(1, (outWidth * fit).toInt())
+        val height = max(1, (outHeight * fit).toInt())
+        val maxPixels = (if (lowRam) 2L else 4L) * 1024L * 1024L
+        var sample = 1
+        while (
+            outWidth / (sample * 2) >= width && outHeight / (sample * 2) >= height
+        ) sample *= 2
+        while (
+            ((outWidth.toLong() + sample - 1) / sample) *
+                ((outHeight.toLong() + sample - 1) / sample) > maxPixels &&
+                sample < 65536
+        ) sample *= 2
+        if (
+            ((outWidth.toLong() + sample - 1) / sample) *
+                ((outHeight.toLong() + sample - 1) / sample) > maxPixels
+        )
+            return null
+        val config = if (lowRam) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+        return DecodePlan(width, height, sample, config)
+    }
+
     private fun decode(job: Job, bytes: ByteArray): Bitmap? {
         val bounds = inspect(bytes) ?: return null
         // Fit or cover the measured target without decode-time cropping; ImageView applies
         // CENTER_CROP / FIT_CENTER framing cleanly at render time.
-        val targetScale =
-            if (job.key.crop)
-                max(
-                    job.key.width.toDouble() / bounds.outWidth,
-                    job.key.height.toDouble() / bounds.outHeight,
-                )
-            else
-                min(
-                    job.key.width.toDouble() / bounds.outWidth,
-                    job.key.height.toDouble() / bounds.outHeight,
-                )
-        val maxEdge = max(1024, max(job.key.width, job.key.height) * 2)
-        val fit =
-            min(
-                1.0,
-                min(targetScale, maxEdge.toDouble() / max(bounds.outWidth, bounds.outHeight)),
-            )
-        val width = max(1, (bounds.outWidth * fit).toInt())
-        val height = max(1, (bounds.outHeight * fit).toInt())
-        var sample = 1
-        while (
-            bounds.outWidth / (sample * 2) >= width && bounds.outHeight / (sample * 2) >= height
-        ) sample *= 2
-        if (
-            (bounds.outWidth / sample).toLong() * (bounds.outHeight / sample) >
-                (if (lowRam) 2 else 4) * 1024 * 1024
-        )
-            return null
+        val plan =
+            planDecode(
+                bounds.outWidth,
+                bounds.outHeight,
+                job.key.width,
+                job.key.height,
+                job.key.crop,
+                job.key.maxEdgePx,
+            ) ?: return null
         val options =
             BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inSampleSize = plan.inSampleSize
+                inPreferredConfig = plan.config
             }
         val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
         if (job.cancelled) {
             decoded.recycle()
             return null
         }
+        if (decoded.width <= plan.targetWidth && decoded.height <= plan.targetHeight) {
+            return decoded
+        }
         val result =
             try {
-                Bitmap.createScaledBitmap(decoded, width, height, true)
+                Bitmap.createScaledBitmap(decoded, plan.targetWidth, plan.targetHeight, true)
             } catch (problem: Throwable) {
                 decoded.recycle()
                 throw problem

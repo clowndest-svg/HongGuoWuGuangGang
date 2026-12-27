@@ -22,6 +22,7 @@ class TvSocial(
     private val readReviews: (String, String) -> JSONObject =
         PublicComments(okhttp3.OkHttpClient.Builder().dns(ResilientDns.shared).build())::read,
     private val lowMemoryMode: Boolean = false,
+    private val readTimed: ((String, String, Long, Long, String) -> JSONObject)? = null,
 ) {
     private companion object {
         const val DEFAULT_FONT_DP = 24
@@ -32,6 +33,8 @@ class TvSocial(
         const val DEFAULT_STROKE_DP = 2
         const val DEFAULT_LINE_HEIGHT_TENTHS = 16
         const val MAX_LANES = 12
+        const val LOW_MEMORY_MAX_VISIBLE = 6
+        const val LOW_MEMORY_VSYNC_STRIDE = 3
     }
 
     private val emoji = CommentEmoji(activity)
@@ -44,7 +47,9 @@ class TvSocial(
     private var scope: RequestScope? = null
     private var commentScope: RequestScope? = null
     private var generation = 0
+    private var commentGeneration = 0
     private var dialog: Dialog? = null
+    private var explicitCommentDialog = false
     val showing: Boolean get() = dialog?.isShowing == true
     private var overlay: BulletView? = null
     private var loading = false
@@ -52,6 +57,10 @@ class TvSocial(
     private var timedStatus = "尚未读取"
     private val pages = linkedMapOf<Long, JSONObject>()
     private val window = DanmakuWindow()
+    private var lastTickRunning = false
+    private var lastTickEnabled = true
+    private var lastTickPosition = Long.MIN_VALUE
+    private var lastTickSpeed = 1f
 
     private fun dp(n: Int) = (n * activity.resources.displayMetrics.density).toInt()
 
@@ -61,17 +70,29 @@ class TvSocial(
                 if (!active) return
                 val next = identity()
                 if (next != key) {
-                    reset()
+                    reset(keepDialog = explicitCommentDialog)
                     key = next
                 }
                 val p = player()
-                updateOverlayRows()
-                overlay?.running = p?.isPlaying == true
-                overlay?.invalidate()
+                val enabled = prefs.getBoolean("enabled", true)
+                val playing = p?.isPlaying == true
+                val pos = p?.currentPosition ?: 0L
+                val speed = p?.playbackParameters?.speed ?: 1f
+                val rowsUpdated = updateOverlayRows()
+                val maxStep = maxOf(1_500L, (speed * 900f).toLong())
+                val jumped = lastTickPosition != Long.MIN_VALUE && kotlin.math.abs(pos - lastTickPosition) > maxStep
+                val stateChanged = playing != lastTickRunning ||
+                    enabled != lastTickEnabled ||
+                    kotlin.math.abs(speed - lastTickSpeed) > 0.01f
+                lastTickRunning = playing
+                lastTickEnabled = enabled
+                lastTickPosition = pos
+                lastTickSpeed = speed
+                overlay?.setPlaybackRunning(playing, forceRedraw = rowsUpdated || stateChanged || jumped)
                 if (
                     p != null &&
                         next != null &&
-                        prefs.getBoolean("enabled", true) &&
+                        enabled &&
                         !loading &&
                         p.duration in 1..86400000 &&
                         p.currentPosition < p.duration &&
@@ -87,36 +108,49 @@ class TvSocial(
 
     fun attach(root: android.widget.FrameLayout) {
         overlay?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+        lastTickRunning = false
         overlay = BulletView().also { root.addView(it, FrameLayout.LayoutParams(-1, -1)) }
         updateOverlayRows(force = true)
+        if (active && player()?.isPlaying == true) {
+            overlay?.setPlaybackRunning(true, forceRedraw = true)
+        }
     }
 
     fun foreground(value: Boolean) {
         active = value
         main.removeCallbacks(tick)
-        if (value) main.post(tick)
-        else {
-            reset()
-            overlay?.running = false
-            overlay?.invalidate()
+        if (value) {
+            lastTickPosition = Long.MIN_VALUE
+            main.post(tick)
+        } else {
+            reset(forceCloseDialog = true)
+            lastTickRunning = false
+            lastTickPosition = Long.MIN_VALUE
+            overlay?.setPlaybackRunning(false, forceRedraw = true)
         }
     }
 
-    fun reset(keepDialog: Boolean = false) {
+    fun reset(keepDialog: Boolean = false, forceCloseDialog: Boolean = false) {
         generation++
         scope?.cancel()
         scope = null
-        commentScope?.cancel()
-        commentScope = null
+        val preserveDialog = !forceCloseDialog && (keepDialog || explicitCommentDialog)
+        if (!preserveDialog) {
+            commentGeneration++
+            commentScope?.cancel()
+            commentScope = null
+        }
         loading = false
         failedAt = 0
+        lastTickPosition = Long.MIN_VALUE
         pages.clear()
         timedStatus = "尚未读取"
         window.clear()
         overlay?.displayItems(emptyList())
-        if (!keepDialog) {
+        if (!preserveDialog) {
             dialog?.dismiss()
             dialog = null
+            explicitCommentDialog = false
         }
         key = if (keepDialog) identity() else null
     }
@@ -126,10 +160,12 @@ class TvSocial(
         worker.shutdownNow()
     }
 
-    private fun updateOverlayRows(force: Boolean = false) {
-        val view = overlay ?: return
+    private fun updateOverlayRows(force: Boolean = false): Boolean {
+        val view = overlay ?: return false
         val now = player()?.currentPosition ?: 0L
-        window.move(now, force)?.let { view.displayItems(it, now) }
+        val rows = window.move(now, force) ?: return false
+        view.displayItems(rows, now)
+        return true
     }
 
     private fun parseRows(values: List<JSONObject>) = values.mapNotNull {
@@ -148,7 +184,15 @@ class TvSocial(
             .maxByOrNull { it.optLong("startMS") }?.optString("nextCursor").orEmpty()
         worker.submit {
             try {
-                val page = request.run { timed.read(ids.first, ids.second, start, duration, cursor) }
+                val page = request.run {
+                    readTimed?.invoke(ids.first, ids.second, start, duration, cursor)
+                        ?: timed.read(ids.first, ids.second, start, duration, cursor)
+                }
+                val nextMs = page.optLong("nextMS", -1L)
+                val pageStart = page.optLong("startMS", start)
+                if (nextMs <= start || pageStart > start) {
+                    throw IllegalStateException("弹幕时间段未推进")
+                }
                 val rows = page.getJSONArray("items")
                 val items = parseRows(List(rows.length()) { rows.getJSONObject(it) })
                 main.post {
@@ -156,7 +200,7 @@ class TvSocial(
                     loading = false
                     pages[start] = page
                     window.replace(start, items)
-                    timedStatus = "最近区间 ${start / 1000}–${page.getLong("nextMS") / 1000} 秒：接口 ${page.optInt("rawCount", -1)} 条，有效 ${items.size} 条"
+                    timedStatus = "最近区间 ${start / 1000}–${nextMs / 1000} 秒：接口 ${page.optInt("rawCount", -1)} 条，有效 ${items.size} 条"
                     while (pages.size > 128) {
                         val evicted = pages.keys.maxBy { kotlin.math.abs(it - start) }
                         pages.remove(evicted)
@@ -168,7 +212,7 @@ class TvSocial(
                 main.post {
                     if (ticket == generation) {
                         loading = false
-                        failedAt = android.os.SystemClock.elapsedRealtime()
+                        failedAt = android.os.SystemClock.elapsedRealtime().coerceAtLeast(1L)
                         timedStatus = "读取失败，等待重试"
                     }
                 }
@@ -196,6 +240,9 @@ class TvSocial(
 
     fun settings(anchor: View) {
         dialog?.dismiss()
+        commentScope?.cancel()
+        commentScope = null
+        explicitCommentDialog = false
         val d = Dialog(activity)
         dialog = d
         d.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -322,7 +369,10 @@ class TvSocial(
         body.addView(button("关闭") { d.dismiss() })
         d.setContentView(ScrollView(activity).apply { addView(body) })
         d.setOnDismissListener {
-            if (dialog === d) dialog = null
+            if (dialog === d) {
+                dialog = null
+                explicitCommentDialog = false
+            }
             if (anchor.isAttachedToWindow) anchor.requestFocus()
         }
         d.show()
@@ -332,20 +382,22 @@ class TvSocial(
 
     fun showComments(anchor: View, target: Pair<String, String>? = null) {
         val ids = target ?: identity() ?: return
+        val hasEpisodeId = ids.second.isNotBlank()
+        val explicitTarget = target != null
         dialog?.dismiss()
         commentScope?.cancel()
-        key = ids
-        val ticket = ++generation
-        // The timed read belongs to the old generation as well.
-        scope?.cancel()
-        loading = false
+        // 仅在播放器/详情隐式读取时与弹幕 identity 同步，首页/随心看显式传入 target 时
+        // 绝不污染弹幕 key，避免 500ms tick 轮询误判 identity 变化而把抽屉自动关闭。
+        if (!explicitTarget) key = ids
+        val commentTicket = ++commentGeneration
         val d = Dialog(activity)
         dialog = d
+        explicitCommentDialog = explicitTarget
         d.requestWindowFeature(Window.FEATURE_NO_TITLE)
         var cursor = ""
         var more = true
         var busy = false
-        var reviewMode = false
+        var reviewMode = !hasEpisodeId
         var disposed = false
         var pageGeneration = 0
         val seen = mutableSetOf<String>()
@@ -353,20 +405,53 @@ class TvSocial(
         val body =
             LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(12), dp(16), dp(12))
-                background = TvVisual.panel(activity)
+                setPadding(dp(18), dp(14), dp(18), dp(14))
+                // 跟随全局主题背景，保证纯净白/暖米色等浅色主题下标题与卡片均高对比可读。
+                background = TvStyle.shape(
+                    activity,
+                    TvStyle.background,
+                    TvStyle.outline,
+                    radius = 16,
+                    borderWidthDp = 1,
+                )
             }
-        body.addView(label("评论与剧评", 22f))
-        val tabs = LinearLayout(activity)
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        headerRow.addView(
+            View(activity).apply { background = TvStyle.shape(activity, TvStyle.accent, radius = 3) },
+            LinearLayout.LayoutParams(dp(4), dp(20)).apply { rightMargin = dp(10) },
+        )
+        headerRow.addView(
+            label("评论与剧评", 21f).apply {
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(0, 0, 0, 0)
+            },
+        )
+        body.addView(headerRow)
+        val tabs = LinearLayout(activity).apply { setPadding(0, 0, 0, dp(6)) }
         body.addView(tabs)
-        val status = label("匿名读取 · 点赞数量只读", 14f)
+        val status = label("匿名读取 · 点赞数量只读", 13f).apply {
+            setTextColor(TvStyle.muted)
+            setPadding(dp(4), dp(2), dp(4), dp(8))
+        }
         body.addView(status)
-        val scroll = ScrollView(activity)
+        val scroll = ScrollView(activity).apply { isVerticalScrollBarEnabled = false }
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(list)
         body.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         lateinit var load: TextView
         lateinit var read: () -> Unit
+        lateinit var selectMode: (Boolean, Boolean) -> Unit
+        val avatarPalette = intArrayOf(
+            Color.parseColor("#FB7299"),
+            Color.parseColor("#00AEEC"),
+            Color.parseColor("#8B5CF6"),
+            Color.parseColor("#F59E0B"),
+            Color.parseColor("#10B981"),
+        )
         fun addRow(row: JSONObject) {
             val created = row.optLong("created")
             val date =
@@ -391,6 +476,24 @@ class TvSocial(
                 }
             val rating = row.optDouble("rating", 0.0).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
             val scoreText = row.optString("scoreText").trim()
+            val metaRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 0, 0, dp(8))
+            }
+            val initial = author.trim().firstOrNull()?.toString() ?: "红"
+            val avatarColor = avatarPalette[(author.hashCode() and Int.MAX_VALUE) % avatarPalette.size]
+            metaRow.addView(
+                TextView(activity).apply {
+                    text = initial
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                    background = TvStyle.shape(activity, avatarColor, radius = 14)
+                },
+                LinearLayout.LayoutParams(dp(26), dp(26)).apply { rightMargin = dp(8) },
+            )
             val metaParts = buildList {
                 add(author)
                 if (rating > 0.0) {
@@ -398,20 +501,22 @@ class TvSocial(
                     add("★ $formatted")
                 }
                 if (scoreText.isNotEmpty()) add(scoreText)
-                add("赞 ${row.optLong("likes")}")
+                add("👍 ${row.optLong("likes")}")
                 if (date.isNotEmpty()) add(date)
             }
-            card.addView(
+            metaRow.addView(
                 label(metaParts.joinToString("  ·  "), 13f).apply {
                     setTextColor(TvStyle.muted)
-                    setPadding(0, 0, 0, dp(8))
-                }
+                    setPadding(0, 0, 0, 0)
+                },
+                LinearLayout.LayoutParams(0, -2, 1f),
             )
+            card.addView(metaRow)
             card.addView(
-                label("", 20f).apply {
+                label("", 18f).apply {
                     text = emoji.render(content, textSize * 1.2f)
                     setPadding(0, 0, 0, 0)
-                    setLineSpacing(dp(6).toFloat(), 1f)
+                    setLineSpacing(dp(5).toFloat(), 1f)
                 }
             )
             card.setOnClickListener {
@@ -440,14 +545,14 @@ class TvSocial(
                     try {
                         val page =
                             request.run {
-                                if (mode)
-                                    readReviews(ids.first, ids.second).getJSONObject("reviews")
+                                if (mode || !hasEpisodeId)
+                                    readReviews(ids.first, ids.second.ifBlank { ids.first }).getJSONObject("reviews")
                                 else readComments(ids.first, ids.second, sent)
                             }
                         main.post {
                             if (
                                 disposed ||
-                                    ticket != generation ||
+                                    commentTicket != commentGeneration ||
                                     batch != pageGeneration ||
                                     mode != reviewMode
                             )
@@ -473,9 +578,15 @@ class TvSocial(
                                 list.addView(
                                     label(if (mode) "暂无整剧剧评" else "本集暂时还没有评论", 16f).apply {
                                         setTextColor(TvStyle.muted)
-                                        setPadding(dp(8), dp(24), dp(8), dp(24))
+                                        setPadding(dp(8), dp(20), dp(8), dp(12))
                                     }
                                 )
+                                if (!mode) {
+                                    list.addView(
+                                        button("切换到整剧剧评查看口碑 ›") { selectMode(true, true) },
+                                        LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) },
+                                    )
+                                }
                             }
                             status.text =
                                 if (mode) "精选剧评 ${seen.size} 条 / 共 ${page.optLong("total")} 条"
@@ -486,7 +597,7 @@ class TvSocial(
                         main.post {
                             if (
                                 !disposed &&
-                                    ticket == generation &&
+                                    commentTicket == commentGeneration &&
                                     batch == pageGeneration &&
                                     mode == reviewMode
                             ) {
@@ -502,31 +613,51 @@ class TvSocial(
         lateinit var epTab: TextView
         lateinit var reviewTab: TextView
         fun updateTabStyles() {
+            epTab.isSelected = !reviewMode
+            reviewTab.isSelected = reviewMode
+            epTab.background = TvStyle.card(activity, epTab.hasFocus(), !reviewMode)
+            reviewTab.background = TvStyle.card(activity, reviewTab.hasFocus(), reviewMode)
             epTab.setTextColor(if (!reviewMode) TvStyle.accent else TvStyle.text)
             reviewTab.setTextColor(if (reviewMode) TvStyle.accent else TvStyle.text)
+            epTab.typeface = if (!reviewMode) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            reviewTab.typeface = if (reviewMode) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         }
-        fun select(mode: Boolean) {
-            pageGeneration++
-            commentScope?.cancel()
-            reviewMode = mode
-            updateTabStyles()
-            busy = false
-            cursor = ""
-            more = true
-            seen.clear()
-            cursors.clear()
-            list.removeAllViews()
-            read()
+        selectMode = { mode, transferFocus ->
+            if (!mode && !hasEpisodeId) {
+                status.text = "当前仅可查看整剧剧评，播放具体分集后可查看本集评论"
+            } else {
+                val focusWasInList = list.hasFocus()
+                pageGeneration++
+                commentScope?.cancel()
+                reviewMode = mode
+                busy = false
+                cursor = ""
+                more = true
+                seen.clear()
+                cursors.clear()
+                list.removeAllViews()
+                if (transferFocus || focusWasInList || d.currentFocus == null) {
+                    (if (mode) reviewTab else epTab).requestFocus()
+                }
+                updateTabStyles()
+                read()
+            }
         }
-        epTab = button("本集评论") { select(false) }
-        reviewTab = button("整剧剧评") { select(true) }
-        tabs.addView(epTab, LinearLayout.LayoutParams(0, -2, 1f))
+        epTab = button("本集评论") { selectMode(false, false) }.apply {
+            gravity = Gravity.CENTER
+            setOnFocusChangeListener { _, _ -> updateTabStyles() }
+        }
+        reviewTab = button("整剧剧评") { selectMode(true, false) }.apply {
+            gravity = Gravity.CENTER
+            setOnFocusChangeListener { _, _ -> updateTabStyles() }
+        }
+        tabs.addView(epTab, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
         tabs.addView(reviewTab, LinearLayout.LayoutParams(0, -2, 1f))
         updateTabStyles()
-        load = button("加载更多评论") { read() }
-        body.addView(load)
-        body.addView(label("上下浏览，到底继续加载。发送、回复未接入。", 13f))
-        body.addView(button("关闭") { d.dismiss() })
+        load = button("加载更多评论") { read() }.apply { gravity = Gravity.CENTER }
+        body.addView(load, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        body.addView(label("上下浏览，到底继续加载。发送、回复未接入。", 12f).apply { setTextColor(TvStyle.muted) })
+        body.addView(button("关闭") { d.dismiss() }.apply { gravity = Gravity.CENTER })
         scroll.viewTreeObserver.addOnScrollChangedListener {
             val y = scroll.scrollY
             if (!reviewMode && y > 0 && y + scroll.height >= list.height - dp(80)) read()
@@ -535,7 +666,10 @@ class TvSocial(
         d.setOnDismissListener {
             disposed = true
             commentScope?.cancel()
-            if (dialog === d) dialog = null
+            if (dialog === d) {
+                dialog = null
+                explicitCommentDialog = false
+            }
             if (anchor.isAttachedToWindow) anchor.requestFocus()
         }
         d.show()
@@ -545,16 +679,16 @@ class TvSocial(
         d.window?.apply {
             setBackgroundDrawableResource(android.R.color.transparent)
             setGravity(Gravity.END)
-            setDimAmount(0f)
-            setLayout(minOf(dp(500), width), -1)
+            setDimAmount(0.28f)
+            setLayout(minOf(dp(520), width), -1)
         }
-        tabs.getChildAt(0).requestFocus()
+        (if (reviewMode) reviewTab else epTab).requestFocus()
         read()
     }
 
     private inner class BulletView : View(activity) {
         var running = false
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        private val fill = Paint(if (lowMemoryMode) Paint.ANTI_ALIAS_FLAG else Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             typeface = Typeface.DEFAULT_BOLD
             color = Color.WHITE
         }
@@ -570,12 +704,80 @@ class TvSocial(
         private var travelMs = DEFAULT_TRAVEL_MS
         private var firstBaseline = 0f
         private var lineHeightPx = 0
+        private var choreographerPosted = false
+        private var remainingVsyncs = 0
+        private val wakeRunnable = Runnable {
+            if (running && isAttachedToWindow) invalidate()
+        }
+        /** 低内存 4K 电视按 3 倍 VSync（严格 20Hz）锁相刷新，既省 ~66% GPU/DDR 合成带宽，又消除 33ms 非对齐拍频重影。 */
+        private val lowMemVsyncCallback = object : Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNanos: Long) {
+                choreographerPosted = false
+                if (!running || !isAttachedToWindow) return
+                if (--remainingVsyncs > 0) {
+                    choreographerPosted = true
+                    Choreographer.getInstance().postFrameCallback(this)
+                } else {
+                    invalidate()
+                }
+            }
+        }
+
+        private fun cancelScheduledFrames() {
+            removeCallbacks(wakeRunnable)
+            if (choreographerPosted) {
+                choreographerPosted = false
+                runCatching { Choreographer.getInstance().removeFrameCallback(lowMemVsyncCallback) }
+            }
+        }
+
+        private fun scheduleNextActiveFrame() {
+            if (!running || !isAttachedToWindow) return
+            if (lowMemoryMode) {
+                if (!choreographerPosted) {
+                    remainingVsyncs = LOW_MEMORY_VSYNC_STRIDE
+                    choreographerPosted = true
+                    runCatching { Choreographer.getInstance().postFrameCallback(lowMemVsyncCallback) }
+                        .onFailure {
+                            choreographerPosted = false
+                            postInvalidateDelayed(50L)
+                        }
+                }
+            } else {
+                postInvalidateOnAnimation()
+            }
+        }
+
+        fun setPlaybackRunning(playing: Boolean, forceRedraw: Boolean) {
+            val wasRunning = running
+            running = playing
+            if (!playing) {
+                cancelScheduledFrames()
+                if (forceRedraw) invalidate()
+                return
+            }
+            if (forceRedraw || !wasRunning) {
+                cancelScheduledFrames()
+                invalidate()
+            }
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            if (running) invalidate()
+        }
+
+        override fun onDetachedFromWindow() {
+            cancelScheduledFrames()
+            super.onDetachedFromWindow()
+        }
 
         fun setRows(values: List<JSONObject>) = displayItems(parseRows(values))
 
         private var windowBucket: Long? = null
 
         fun displayItems(values: List<DanmakuItem>, now: Long? = null) {
+            cancelScheduledFrames()
             val bucket = now?.div(10_000L)
             val boundary = if (bucket != null && scheduled.isNotEmpty() &&
                 (windowBucket == bucket - 1 || windowBucket == bucket)) bucket * 10_000L else null
@@ -589,7 +791,10 @@ class TvSocial(
             updateLayout()
         }
 
-        fun updateLayout() = scheduleWindow(null)
+        fun updateLayout() {
+            cancelScheduledFrames()
+            scheduleWindow(null)
+        }
 
         private fun scheduleWindow(resumeAtMs: Long?) {
             val textSizePx = dp(prefs.getInt("font", DEFAULT_FONT_DP).coerceIn(MIN_FONT_DP, MAX_FONT_DP))
@@ -599,7 +804,9 @@ class TvSocial(
             fill.alpha = alpha
             outline.textSize = fill.textSize
             outline.alpha = minOf(255, (alpha * 1.15f).toInt())
-            outline.strokeWidth = strokePx * 1.45f
+            outline.strokeWidth =
+                if (lowMemoryMode) minOf(strokePx, dp(1)).toFloat()
+                else strokePx * 1.45f
 
             val metrics = fill.fontMetricsInt
             val textHeightPx = (metrics.bottom - metrics.top + strokePx).coerceAtLeast(1)
@@ -617,7 +824,7 @@ class TvSocial(
             travelMs = prefs.getInt("travel", DEFAULT_TRAVEL_MS).coerceIn(1000, 30000)
             val configured = prefs.getInt("lanes", 0)
             val configuredMax = if (configured > 0) minOf(configured, MAX_LANES) else MAX_LANES
-            val maxRows = if (lowMemoryMode) minOf(configuredMax, 4) else configuredMax
+            val maxRows = if (lowMemoryMode) minOf(configuredMax, 3) else configuredMax
             val lanes = region.laneCount(textHeightPx, lineHeightPx, maxRows)
             val iconSizePx = fill.textSize * 1.15f
             scheduled = DanmakuLayout.assign(
@@ -646,7 +853,10 @@ class TvSocial(
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val p = player() ?: return
-            if (!active || scheduled.isEmpty() || !prefs.getBoolean("enabled", true)) return
+            if (!active || scheduled.isEmpty() || !prefs.getBoolean("enabled", true)) {
+                cancelScheduledFrames()
+                return
+            }
             val now = p.currentPosition
             val first = DanmakuLayout.firstStartingAfter(scheduled, now - travelMs)
             val end = DanmakuLayout.firstStartingAfter(scheduled, now)
@@ -655,16 +865,24 @@ class TvSocial(
                 canvas.clipRect(0, region.topPx, width, region.topPx + region.heightPx)
                 val hasOutline = outline.strokeWidth > 0f
                 val iconSizePx = fill.textSize * 1.15f
-                for (index in first until end) {
+                val drawEnd = if (lowMemoryMode) minOf(end, first + LOW_MEMORY_MAX_VISIBLE) else end
+                for (index in first until drawEnd) {
                     val item = scheduled[index]
-                    val x = item.xAt(now, width)
+                    val rawX = item.xAt(now, width)
+                    val x = if (lowMemoryMode) kotlin.math.round(rawX) else rawX
                     val y = firstBaseline + item.lane * lineHeightPx
                     emoji.drawCanvasText(canvas, item.text, x, y, iconSizePx, fill, outline, hasOutline)
                 }
                 canvas.restoreToCount(saveCount)
-            }
-            if (running && isAttachedToWindow) {
-                if (lowMemoryMode) postInvalidateDelayed(33L) else postInvalidateOnAnimation()
+                scheduleNextActiveFrame()
+            } else if (running && isAttachedToWindow && end < scheduled.size) {
+                // 当前无可见弹幕时彻底停止空刷，按下一条弹幕的出场时刻精准唤醒。
+                cancelScheduledFrames()
+                val speed = p.playbackParameters.speed.coerceAtLeast(0.25f)
+                val waitMs = ((scheduled[end].startMs - now) / speed).toLong().coerceIn(50L, 10_000L)
+                postDelayed(wakeRunnable, waitMs)
+            } else {
+                cancelScheduledFrames()
             }
         }
     }
