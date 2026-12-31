@@ -200,10 +200,12 @@ class MobileMainActivity : Activity() {
         }
         val dismissUpdateBtn = TextView(this).apply {
             text = "稍后"
-            textSize = 11.5f
-            setTextColor(0xE6FFFFFF.toInt())
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(0xF2FFFFFF.toInt())
             background = MobileStyle.roundedBg(0x33000000, 10, this@MobileMainActivity)
-            setPadding(dp(9), dp(3), dp(9), dp(3))
+            minimumHeight = dp(36)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
             setOnClickListener {
                 dismissedUpdateBannerVersionCode = updater.availableUpdate?.versionCode ?: dismissedUpdateBannerVersionCode
                 updateBanner.visibility = View.GONE

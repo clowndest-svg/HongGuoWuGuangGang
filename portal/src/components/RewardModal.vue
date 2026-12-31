@@ -176,7 +176,9 @@ const heading = computed(() =>
           aria-label="关闭打赏窗口"
           @click="emit('close')"
         >
-          ✕
+          <svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m6.5 6.5 11 11M17.5 6.5l-11 11" />
+          </svg>
         </button>
       </div>
 
@@ -229,25 +231,29 @@ const heading = computed(() =>
   justify-content: space-between;
 }
 .close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   color: var(--text-muted);
-  font-size: 18px;
-  padding: 2px 8px;
 }
 .close-btn:hover {
+  background: var(--bg-surface);
   color: var(--text);
 }
 .close-btn:focus-visible,
 .checkbox-label input:focus-visible,
 .reward-foot .btn:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .reward-title {
   margin-top: 12px;
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 700;
   color: var(--text);
 }
@@ -258,10 +264,10 @@ const heading = computed(() =>
 }
 .qr-card {
   margin-top: 16px;
-  padding: 14px;
-  background: #0e131c;
+  padding: 16px;
+  background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -269,8 +275,8 @@ const heading = computed(() =>
 .qr-img {
   width: 220px;
   max-width: 100%;
-  border-radius: 10px;
-  background: #fff;
+  border-radius: var(--radius-md);
+  background: #ffffff;
   object-fit: contain;
 }
 .qr-fallback {
@@ -280,17 +286,17 @@ const heading = computed(() =>
 .qr-fallback-title {
   font-size: 15px;
   font-weight: 600;
-  color: #e2e8f0;
+  color: var(--text);
 }
 .qr-fallback-desc {
   font-size: 12px;
-  color: #94a3b8;
+  color: var(--text-secondary);
   margin-top: 6px;
 }
 .qr-caption {
   margin-top: 10px;
   font-size: 12px;
-  color: #6ee7b7;
+  color: var(--success-ink);
   font-weight: 500;
 }
 .reward-notice {

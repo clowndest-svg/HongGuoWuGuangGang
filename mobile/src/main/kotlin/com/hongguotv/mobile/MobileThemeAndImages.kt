@@ -4,12 +4,15 @@ package com.hongguotv.mobile
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.os.Handler
@@ -52,13 +55,15 @@ internal object MobileStyle {
     val border get() = if (isDark) 0xFF2E3342.toInt() else 0xFFE5E7EB.toInt()
     val dividerColor get() = if (isDark) 0x1AFFFFFF else 0xFFEAECEF.toInt()
     const val accent = 0xFFFB7299.toInt()
-    const val accentStart = 0xFFFB7299.toInt()
-    const val accentEnd = 0xFFFF85AD.toInt()
-    val accentSoft get() = if (isDark) 0x29FB7299 else 0x1FFB7299
+    const val accentStart = 0xFFD6336C.toInt()
+    const val accentEnd = 0xFFFB7299.toInt()
+    /** 亮白底面可读主色文字（WCAG AA >= 4.5:1），暗夜维持樱花粉。 */
+    val accentText get() = if (isDark) 0xFFFB7299.toInt() else 0xFFD6336C.toInt()
+    val accentSoft get() = if (isDark) 0x29FB7299 else 0x1AD6336C
     const val accentBlue = 0xFF00AEEC.toInt()
     val textPrimary get() = if (isDark) 0xFFF1F2F5.toInt() else 0xFF18191C.toInt()
-    val textSecondary get() = if (isDark) 0xFF9EA5B8.toInt() else 0xFF61666D.toInt()
-    val textMuted get() = if (isDark) 0xFF6F768A.toInt() else 0xFF9499A0.toInt()
+    val textSecondary get() = if (isDark) 0xFF9EA5B8.toInt() else 0xFF525864.toInt()
+    val textMuted get() = if (isDark) 0xFF8A92A8.toInt() else 0xFF68707D.toInt()
     const val success = 0xFF00B578.toInt()
     const val warning = 0xFFF59E0B.toInt()
     const val danger = 0xFFF56C6C.toInt()
@@ -66,6 +71,10 @@ internal object MobileStyle {
     const val overlayTextSecondary = 0xFF9EA5B8.toInt()
     const val overlayBgSurface = 0xFF252834.toInt()
     const val overlayBorder = 0xFF2E3342.toInt()
+    const val overlayPillFill = 0x6612151E
+    const val overlayPillStroke = 0x28FFFFFF
+    const val overlayAccentBorder = 0x80FB7299.toInt()
+    const val overlaySuccessBorder = 0x8034D399.toInt()
 
     fun dp(context: Context, value: Int): Int =
         (value * context.resources.displayMetrics.density + 0.5f).toInt()
@@ -184,6 +193,12 @@ internal object MobileStyle {
         }
     }
 
+    /** 为可点击控件统一注入原生按压涟漪反馈。 */
+    fun ripple(context: Context, content: Drawable, radiusDp: Int, lightMask: Boolean = false): Drawable {
+        val color = if (lightMask || isDark) 0x33FFFFFF else 0x1F18191C
+        return RippleDrawable(ColorStateList.valueOf(color), content, roundedBg(Color.WHITE, radiusDp, context))
+    }
+
     fun button(
         context: Context,
         label: String,
@@ -196,11 +211,12 @@ internal object MobileStyle {
         typeface = if (primary) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         gravity = Gravity.CENTER
         setTextColor(if (primary) Color.WHITE else textPrimary)
-        background = if (primary) coralGradientBg(radiusDp, context) else roundedBg(bgSurface, radiusDp, context, border)
-        val h = dp(context, 14)
+        val baseBg = if (primary) coralGradientBg(radiusDp, context) else roundedBg(bgSurface, radiusDp, context, border)
+        background = ripple(context, baseBg, radiusDp, lightMask = primary)
+        val h = dp(context, 16)
         val v = dp(context, 10)
         setPadding(h, v, h, v)
-        minimumHeight = dp(context, 40)
+        minimumHeight = dp(context, 44)
         isSingleLine = true
         ellipsize = TextUtils.TruncateAt.END
         setOnClickListener { onClick() }
@@ -362,10 +378,12 @@ internal object MobileStyle {
         typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         gravity = Gravity.CENTER
         setTextColor(if (selected) Color.WHITE else textSecondary)
-        background = if (selected) coralGradientBg(18, context) else roundedBg(bgSurface, 18, context, border)
-        val h = dp(context, 13)
-        val v = dp(context, 6)
+        val baseBg = if (selected) coralGradientBg(18, context) else roundedBg(bgSurface, 18, context, border)
+        background = ripple(context, baseBg, 18, lightMask = selected)
+        val h = dp(context, 14)
+        val v = dp(context, 8)
         setPadding(h, v, h, v)
+        minimumHeight = dp(context, 36)
         isSingleLine = true
         setOnClickListener { onClick() }
     }
@@ -533,13 +551,13 @@ internal class MobilePoster(context: Context) : LinearLayout(context) {
         }, FrameLayout.LayoutParams(-1, dp(38), Gravity.BOTTOM))
         meta.setPadding(dp(8), 0, dp(8), dp(6))
         meta.setTextColor(Color.WHITE)
-        meta.textSize = 11f
+        meta.textSize = 12f
         meta.maxLines = 1
         meta.ellipsize = TextUtils.TruncateAt.END
-        badge.background = MobileStyle.roundedBg(MobileStyle.accent, 5, context)
+        badge.background = MobileStyle.roundedBg(MobileStyle.accentStart, 6, context)
         badge.setPadding(dp(6), dp(2), dp(6), dp(2))
         badge.setTextColor(Color.WHITE)
-        badge.textSize = 10f
+        badge.textSize = 11f
         badge.typeface = Typeface.DEFAULT_BOLD
         badge.maxLines = 1
         frame.addView(meta, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
@@ -553,9 +571,9 @@ internal class MobilePoster(context: Context) : LinearLayout(context) {
 
         val info = LinearLayout(context).apply {
             orientation = VERTICAL
-            setPadding(dp(9), dp(8), dp(9), dp(9))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
         }
-        title.textSize = 13.5f
+        title.textSize = 14f
         title.maxLines = 2
         title.minLines = 2
         title.setLineSpacing(dp(2).toFloat(), 1f)
@@ -563,7 +581,7 @@ internal class MobilePoster(context: Context) : LinearLayout(context) {
         title.typeface = Typeface.DEFAULT_BOLD
         title.ellipsize = TextUtils.TruncateAt.END
 
-        tags.textSize = 11f
+        tags.textSize = 12f
         tags.maxLines = 1
         tags.setTextColor(MobileStyle.textMuted)
         tags.ellipsize = TextUtils.TruncateAt.END

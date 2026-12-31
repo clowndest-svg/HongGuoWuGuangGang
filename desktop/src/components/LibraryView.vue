@@ -21,7 +21,12 @@
         v-for="item in favorites"
         :key="item.id"
         class="poster-card card"
+        role="button"
+        tabindex="0"
+        :aria-label="`观看收藏短剧 ${item.title}`"
         @click="emit('openSeries', item)"
+        @keydown.enter.prevent="emit('openSeries', item)"
+        @keydown.space.prevent="emit('openSeries', item)"
       >
         <div class="poster-wrap">
           <img
@@ -74,7 +79,12 @@
         v-for="h in history"
         :key="h.series.id"
         class="row-card card history-row"
+        role="button"
+        tabindex="0"
+        :aria-label="`继续观看 ${h.series.title}`"
         @click="emit('openSeries', h.series, h.episodeIndex, h.positionMs)"
+        @keydown.enter.prevent="emit('openSeries', h.series, h.episodeIndex, h.positionMs)"
+        @keydown.space.prevent="emit('openSeries', h.series, h.episodeIndex, h.positionMs)"
       >
         <div class="row-media">
           <img
@@ -99,9 +109,10 @@
           </div>
         </div>
         <div class="row-actions" @click.stop>
-          <button class="btn btn-primary" @click="emit('openSeries', h.series, h.episodeIndex, h.positionMs)">继续观看</button>
+          <button type="button" class="btn btn-accent-soft" @click="emit('openSeries', h.series, h.episodeIndex, h.positionMs)">继续观看</button>
           <button
             v-if="localHistoryIds.has(h.series.id)"
+            type="button"
             class="btn"
             :disabled="busy.has('history:' + h.series.id)"
             @click="emit('deleteHistory', h.series.id)"
@@ -156,8 +167,9 @@
           </div>
         </div>
         <div class="row-actions">
-          <button v-if="r.online" class="btn btn-primary" @click="emit('openSeries', r.series, 0, 0)">立即观看</button>
+          <button v-if="r.online" type="button" class="btn btn-accent-soft" @click="emit('openSeries', r.series, 0, 0)">立即观看</button>
           <button
+            type="button"
             class="btn"
             :disabled="busy.has('reserve:' + normalizeReservationId(r.series.id))"
             @click="emit('cancelReservation', r)"
@@ -184,8 +196,8 @@
           <div class="row-sub">定位时刻：{{ formatProgressTime(b.positionMs) }}</div>
         </div>
         <div class="row-actions">
-          <button class="btn btn-primary" @click="emit('openSeries', b.series, b.episodeIndex, b.positionMs)">空降播放</button>
-          <button class="btn" :disabled="busy.has('bookmark:' + b.episodeId + '-' + b.createdAt)" @click="emit('deleteBookmark', b)">删除</button>
+          <button type="button" class="btn btn-accent-soft" @click="emit('openSeries', b.series, b.episodeIndex, b.positionMs)">空降播放</button>
+          <button type="button" class="btn" :disabled="busy.has('bookmark:' + b.episodeId + '-' + b.createdAt)" @click="emit('deleteBookmark', b)">删除</button>
         </div>
       </div>
     </div>

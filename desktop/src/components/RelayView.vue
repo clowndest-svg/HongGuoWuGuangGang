@@ -47,10 +47,11 @@
           type="password"
           :value="tvConsoleUrl"
           class="text-input"
+          aria-label="局域网电视控制台地址"
           placeholder="http://192.168.1.25:38910/..."
           @input="emit('update:tvConsoleUrl', ($event.target as HTMLInputElement).value)"
         />
-        <button class="btn btn-primary" :disabled="busy.has('tv-url')" @click="emit('saveTvUrl')">保存地址</button>
+        <button type="button" class="btn btn-accent-soft" :disabled="busy.has('tv-url')" @click="emit('saveTvUrl')">保存地址</button>
       </div>
     </div>
   </div>

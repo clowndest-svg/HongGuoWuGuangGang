@@ -194,7 +194,7 @@ internal class LibraryTabView(
                 textSize = if (selected) 15.5f else 14f
                 typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 isSingleLine = true
-                setTextColor(if (selected) MobileStyle.accent else MobileStyle.textSecondary)
+                setTextColor(if (selected) MobileStyle.accentText else MobileStyle.textSecondary)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -278,7 +278,7 @@ internal class LibraryTabView(
             if (view is MobilePoster) view.setOnLongClickListener {
                 val s = row?.series ?: return@setOnLongClickListener false
                 dialog = MobileStyle.showDialog(
-                    AlertDialog.Builder(activity).setTitle(s.title)
+                    MobileStyle.dialogBuilder(activity).setTitle(s.title)
                         .setItems(arrayOf("继续观看", "移出追剧")) { _, index ->
                             if (index == 0) runtime.openPlayer(activity, s)
                             else runtime.account.toggleFavorite(s) { _, msg -> toast(msg) }
@@ -340,7 +340,8 @@ internal class LibraryTabView(
             when (val v = holder.itemView) {
                 is TextView -> {
                     v.text = row.subtitle
-                    v.setTextColor(if (row.key == "more") MobileStyle.accent else MobileStyle.textSecondary)
+                    v.textSize = 13f
+                    v.setTextColor(if (row.key == "more") MobileStyle.accentText else MobileStyle.textSecondary)
                 }
                 is MobilePoster -> v.bind(runtime, requireNotNull(row.series), null, row.subtitle)
                 is MobileMediaCard -> v.bind(runtime, requireNotNull(row.series), row.subtitle, row.status,

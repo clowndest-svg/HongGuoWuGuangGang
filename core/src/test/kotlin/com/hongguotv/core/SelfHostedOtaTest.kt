@@ -67,7 +67,7 @@ class SelfHostedOtaTest {
                 { keys.public },
                 fallback,
                 onAcceptedVersion = { accepted = it },
-                host = server.hostName,
+                host = "127.0.0.1",
                 port = server.port,
                 clock = { 100 },
                 useSelfHosted = { selfHostedEnabled },
@@ -111,12 +111,12 @@ class SelfHostedOtaTest {
     @Test fun redirectsAndRewrittenNetworkDestinationsAreRejected() {
         MockWebServer().use { server ->
             server.start()
-            fun source(client: OkHttpClient) = SelfHostedUpdateSource({ keys.public }, host = server.hostName,
+            fun source(client: OkHttpClient) = SelfHostedUpdateSource({ keys.public }, host = "127.0.0.1",
                 port = server.port, clock = { 100 }, client = client)
             server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", server.url("/elsewhere")))
             source(OkHttpClient()).use { assertThrows(IOException::class.java) { it.latest() } }
             for (url in listOf(server.url("/outside"), server.url("/hongguotv/manifest.json").newBuilder()
-                .host(if (server.hostName == "localhost") "127.0.0.1" else "localhost").build())) {
+                .host("localhost").build())) {
                 val client = OkHttpClient.Builder().addInterceptor { chain ->
                     chain.proceed(chain.request().newBuilder().url(url).build())
                 }.build()

@@ -39,12 +39,12 @@ class Stage1CoreEnhancementsTest {
         MockWebServer().use { server ->
             server.start()
             server.enqueue(MockResponse().setBody(envelope))
-            SelfHostedUpdateSource({ keys.public }, host = server.hostName, port = server.port, clock = { 100 }).use {
+            SelfHostedUpdateSource({ keys.public }, host = "127.0.0.1", port = server.port, clock = { 100 }).use {
                 assertThrows(IllegalArgumentException::class.java) { it.latest() }
             }
             server.enqueue(MockResponse().setBody(envelope))
             server.enqueue(MockResponse().setBody(apk.decodeToString()))
-            SelfHostedUpdateSource({ keys.public }, host = server.hostName, port = server.port, clock = { 100 },
+            SelfHostedUpdateSource({ keys.public }, host = "127.0.0.1", port = server.port, clock = { 100 },
                 expectedPackageName = "com.hongguotv.mobile", apkFileRegex = Regex(Regex.escape(fileName))).use { source ->
                 val update = source.latest()
                 assertEquals(fileName, update.fileName)

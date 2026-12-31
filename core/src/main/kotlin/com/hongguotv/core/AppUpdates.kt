@@ -475,7 +475,7 @@ class SelfHostedUpdateSource(
     }
 
     companion object {
-        const val DEFAULT_PRIMARY_HOST = "scientificexploration.art"
+        const val DEFAULT_PRIMARY_HOST = "www.scientificexploration.art"
         const val DEFAULT_FALLBACK_HOST = "124.220.54.64"
 
         private fun parseOrigin(raw: String, fallbackBasePath: String): OriginSpec {

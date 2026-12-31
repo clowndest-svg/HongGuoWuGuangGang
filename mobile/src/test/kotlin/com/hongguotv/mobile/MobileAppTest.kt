@@ -284,7 +284,7 @@ class MobileAppTest {
         server.start()
         try {
             val token = "0123456789abcdef0123456789abcdef"
-            val consoleUrl = server.url("/$token").toString()
+            val consoleUrl = "http://127.0.0.1:${server.port}/$token"
             val msg = TvCastClient().castSeriesToTv(consoleUrl, Series("888", "大奉测试"))
             assertTrue(msg.contains("大奉测试"))
 
@@ -293,7 +293,7 @@ class MobileAppTest {
             val req3 = server.takeRequest()
             listOf(req1, req2, req3).forEach { req ->
                 assertEquals("1", req.getHeader("X-Control-Request"))
-                assertEquals("http://${server.hostName}:${server.port}", req.getHeader("Origin"))
+                assertEquals("http://127.0.0.1:${server.port}", req.getHeader("Origin"))
             }
             assertEquals("status", JSONObject(req1.body.readUtf8()).getString("action"))
             assertEquals("search", JSONObject(req2.body.readUtf8()).getString("action"))
@@ -575,7 +575,7 @@ class MobileAppTest {
         server.start()
         try {
             // 在 OkHttp 注入 Cookie 之前仅替换目标地址，读取服务器实际收到的全部 Cookie 头。
-            val local = server.url("/feed")
+            val local = server.url("/feed").newBuilder().host("127.0.0.1").build()
             val client = runtime.feedHttp.newBuilder().addInterceptor { chain ->
                 chain.proceed(chain.request().newBuilder().url(local).build())
             }.build()
@@ -712,7 +712,7 @@ class MobileAppTest {
         val server = MockWebServer()
         server.start()
         try {
-            val endpoint = server.url("/0123456789abcdef").toString()
+            val endpoint = "http://127.0.0.1:${server.port}/0123456789abcdef"
             val client = TvCastClient()
             fun failure(response: MockResponse): String? {
                 server.enqueue(response.setResponseCode(400))
@@ -1035,7 +1035,7 @@ class MobileAppTest {
         server.enqueue(MockResponse().setChunkedBody("x".repeat(262145), 4096))
         server.start()
         try {
-            val failure = runCatching { TvCastClient().checkStatus(server.url("/$token").toString()) }.exceptionOrNull()
+            val failure = runCatching { TvCastClient().checkStatus("http://127.0.0.1:${server.port}/$token") }.exceptionOrNull()
             assertTrue(failure is IOException && failure.message.orEmpty().contains("过大"))
         } finally {
             server.shutdown()

@@ -48,7 +48,7 @@
 
       <!-- 选集与跳过定制 -->
       <div v-else-if="activeTab === 'episodes'" class="section">
-        <div class="override-box card">
+        <div class="override-box inset-panel">
           <div class="override-title">本剧专属设置</div>
           <div class="override-row">
             <label>
@@ -69,7 +69,8 @@
           <button
             v-for="(r, rIdx) in episodeRanges"
             :key="r.start"
-            class="chip"
+            type="button"
+            class="chip tabular-nums"
             :class="{ active: rIdx === epPage }"
             @click="epPage = rIdx"
           >
@@ -80,7 +81,8 @@
           <button
             v-for="row in visibleEpisodes"
             :key="row.id"
-            class="ep-btn"
+            type="button"
+            class="ep-btn tabular-nums"
             :class="{ current: row.idx === episodeIndex }"
             @click="emit('selectEpisode', row.idx)"
           >
@@ -92,37 +94,43 @@
       <!-- 评论与弹幕 -->
       <div v-else-if="activeTab === 'comments'" class="section">
         <div class="comment-toolbar">
-          <button class="btn" @click="emit('update:danmakuEnabled', !danmakuEnabled)">
+          <button type="button" class="btn" @click="emit('update:danmakuEnabled', !danmakuEnabled)">
             {{ danmakuEnabled ? '弹幕已开启 ✓' : '开启定时弹幕' }}
           </button>
-          <button class="btn" @click="emit('refreshComments')">刷新评论</button>
+          <button type="button" class="btn" @click="emit('refreshComments')">刷新评论</button>
         </div>
-        <div v-if="seriesRating > 0 && seriesRatingCount > 0" class="rating-summary card">
-          <span class="rating-score">★ {{ seriesRating.toFixed(1) }} 分</span>
-          <span class="rating-count">共 {{ seriesRatingCount }} 条口碑点评</span>
+        <div v-if="seriesRating > 0 && seriesRatingCount > 0" class="rating-summary inset-panel">
+          <span class="rating-score tabular-nums">
+            <UiIcon name="star" :size="13" /> {{ seriesRating.toFixed(1) }} 分
+          </span>
+          <span class="rating-count tabular-nums">共 {{ seriesRatingCount }} 条口碑点评</span>
         </div>
         <div v-if="!reviews.length && !comments.length" class="empty-hint">暂无公开热评</div>
         <template v-if="reviews.length">
-          <div class="comment-group-title">剧集口碑点评（{{ reviews.length }}）</div>
-          <div v-for="r in reviews" :key="'rev-' + r.id" class="comment-card card">
+          <div class="comment-group-title tabular-nums">剧集口碑点评（{{ reviews.length }}）</div>
+          <div v-for="r in reviews" :key="'rev-' + r.id" class="comment-card inset-panel">
             <div class="c-head">
               <span class="c-avatar">{{ firstAvatarGlyph(r.author, '剧') }}</span>
               <span class="c-author">{{ r.author || '剧友' }}</span>
-              <span v-if="r.scoreText || (r.rating && r.rating > 0)" class="c-score">
-                ★ {{ r.scoreText || `${r.rating}分` }}
+              <span v-if="r.scoreText || (r.rating && r.rating > 0)" class="c-score tabular-nums">
+                <UiIcon name="star" :size="11" /> {{ r.scoreText || `${r.rating}分` }}
               </span>
-              <span v-if="r.likes > 0" class="c-likes">👍 {{ r.likes }}</span>
+              <span v-if="r.likes > 0" class="c-likes tabular-nums">
+                <UiIcon name="thumbs-up" :size="11" /> {{ r.likes }}
+              </span>
             </div>
             <div class="c-text">{{ renderBracketEmojis(r.content) }}</div>
           </div>
         </template>
         <template v-if="comments.length">
-          <div v-if="reviews.length" class="comment-group-title">分集热评（{{ comments.length }}）</div>
-          <div v-for="c in comments" :key="c.id" class="comment-card card">
+          <div v-if="reviews.length" class="comment-group-title tabular-nums">分集热评（{{ comments.length }}）</div>
+          <div v-for="c in comments" :key="c.id" class="comment-card inset-panel">
             <div class="c-head">
               <span class="c-avatar c-avatar-blue">{{ firstAvatarGlyph(c.author, '剧') }}</span>
               <span class="c-author">{{ c.author || '剧友' }}</span>
-              <span v-if="c.likes > 0" class="c-likes">👍 {{ c.likes }}</span>
+              <span v-if="c.likes > 0" class="c-likes tabular-nums">
+                <UiIcon name="thumbs-up" :size="11" /> {{ c.likes }}
+              </span>
             </div>
             <div class="c-text">{{ renderBracketEmojis(c.content) }}</div>
           </div>
@@ -131,9 +139,10 @@
 
       <!-- 系列季与预约 -->
       <div v-else-if="activeTab === 'related'" class="section">
-        <div v-if="nextUpcoming" class="upcoming-card card">
+        <div v-if="nextUpcoming" class="upcoming-card inset-panel">
           <div class="up-title">待上线下一季：{{ nextUpcoming.series.title }}</div>
           <button
+            type="button"
             class="btn"
             :class="isWorkReserved(nextUpcoming.series.id) ? 'btn-reserved' : 'btn-primary'"
             :disabled="isWorkReserved(nextUpcoming.series.id) || isWorkReserving(nextUpcoming.series.id)"
@@ -142,21 +151,22 @@
             {{ isWorkReserved(nextUpcoming.series.id) ? '✓ 已预约（上线后提醒）' : isWorkReserving(nextUpcoming.series.id) ? '预约中…' : '一键预约上线提醒' }}
           </button>
         </div>
-        <button v-if="relatedError" class="btn" @click="emit('retryRelated')">{{ relatedError }} · 重试</button>
-        <div v-else-if="!related.length && !nextUpcoming"  class="empty-hint">暂无关联系列作品</div>
-        <div v-for="w in related" :key="w.series.id" class="rel-item card">
+        <button v-if="relatedError" type="button" class="btn" @click="emit('retryRelated')">{{ relatedError }} · 重试</button>
+        <div v-else-if="!related.length && !nextUpcoming" class="empty-hint">暂无关联系列作品</div>
+        <div v-for="w in related" :key="w.series.id" class="rel-item inset-panel">
           <div class="rel-title">{{ w.series.title }}</div>
           <div class="rel-sub">{{ w.label }}</div>
           <button
             v-if="w.upcoming"
+            type="button"
             class="btn"
-            :class="isWorkReserved(w.series.id) ? 'btn-reserved' : 'btn-primary'"
+            :class="isWorkReserved(w.series.id) ? 'btn-reserved' : 'btn-accent-soft'"
             :disabled="isWorkReserved(w.series.id) || isWorkReserving(w.series.id)"
             @click="!isWorkReserved(w.series.id) && emit('reserveWork', w)"
           >
             {{ isWorkReserved(w.series.id) ? '✓ 已预约' : isWorkReserving(w.series.id) ? '预约中…' : '预约提醒' }}
           </button>
-          <button v-else class="btn" @click="emit('switchSeries', w.series)">立即观看</button>
+          <button v-else type="button" class="btn" @click="emit('switchSeries', w.series)">立即观看</button>
         </div>
       </div>
 
@@ -167,18 +177,21 @@
           <button
             v-for="tier in tiers"
             :key="tier.url"
-            class="btn tier-btn" :disabled="opening"
+            type="button"
+            class="btn tier-btn"
+            :disabled="opening"
             :class="{ 'btn-primary': tier.url === activeTierUrl }"
             @click="emit('selectTier', tier)"
           >
             {{ tier.label }}{{ tier.requiresTranscode ? ' (FFmpeg转码)' : '' }}
           </button>
         </div>
-        <div class="sub-label" style="margin-top: 12px">CAS 画面自适应锐化</div>
+        <div class="sub-label sub-label-gap">CAS 画面自适应锐化</div>
         <div class="tier-list">
           <button
             v-for="opt in casOptions"
             :key="opt.id"
+            type="button"
             class="chip"
             :class="{ active: casLevel === opt.id }"
             @click="emit('update:casLevel', opt.id)"
@@ -186,7 +199,7 @@
             {{ opt.label }}
           </button>
         </div>
-        <div class="sub-label" style="margin-top: 12px">人声清晰增益</div>
+        <div class="sub-label sub-label-gap">人声清晰增益</div>
         <div class="tier-list">
           <button
             v-for="opt in audioOptions"
@@ -215,6 +228,7 @@ import type {
 import type { AudioBoostLevel, CasLevel } from '../composables/useWebGlCas';
 import { normalizeReservationId, renderBracketEmojis } from '../utils/emoji';
 import { firstAvatarGlyph } from '../utils/appState';
+import UiIcon from './UiIcon.vue';
 
 const props = defineProps<{
   opening: boolean;
@@ -365,7 +379,7 @@ function onOutroChange(ev: Event) {
   color: var(--text-main);
 }
 .tab-btn.active {
-  color: var(--accent);
+  color: var(--accent-ink);
   font-weight: 700;
 }
 .tab-btn.active::after {
@@ -376,16 +390,17 @@ function onOutroChange(ev: Event) {
   bottom: 0;
   height: 3px;
   border-radius: 999px;
-  background: var(--accent);
+  background: var(--accent-ink);
 }
 .tab-badge {
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1;
   padding: 2px 5px;
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 .tab-body {
   flex: 1;
@@ -424,9 +439,21 @@ function onOutroChange(ev: Event) {
   gap: 6px;
   margin-bottom: 10px;
 }
+.meta {
+  min-width: 0;
+  flex: 1;
+}
 .meta h3 {
   font-size: 15px;
   margin-bottom: 4px;
+}
+.inset-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.sub-label-gap {
+  margin-top: 12px;
 }
 .sub,
 .tags {
@@ -506,6 +533,9 @@ function onOutroChange(ev: Event) {
   font-size: 12px;
 }
 .rating-score {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--warning);
   font-weight: 700;
   font-size: 13px;
@@ -525,7 +555,7 @@ function onOutroChange(ev: Event) {
   border-radius: 50%;
   background: var(--accent-grad);
   color: #ffffff;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   display: inline-flex;
   align-items: center;
@@ -533,21 +563,27 @@ function onOutroChange(ev: Event) {
   flex-shrink: 0;
 }
 .c-avatar-blue {
-  background: linear-gradient(135deg, #00aeec 0%, #3bc4f5 100%);
+  background: var(--bili-blue-ink);
 }
 .c-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   margin-bottom: 6px;
   flex-wrap: wrap;
 }
 .c-score {
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
   color: var(--warning);
 }
 .c-likes {
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
   color: var(--text-sub);
   margin-left: auto;
 }

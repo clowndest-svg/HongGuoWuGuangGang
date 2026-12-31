@@ -98,7 +98,7 @@ internal class ProfileTabView(
         val prefs = runtime.prefs
         val p = account.profile
         userName.text = if (account.signedIn) p?.nickname ?: "红果剧友" else "点击登录红果账号"
-        userStatus.text = if (account.signedIn) "ID: ${p?.id ?: "-"} · ${account.reservationState.message}"
+        userStatus.text = if (account.signedIn) "ID: ${p?.id ?: "—"} · ${account.reservationState.message}"
             else "登录后可同步收藏、历史与新季上线提醒"
         login.text = if (account.signedIn) "退出" else "立即登录"
         address.text = TvCastClient.parseEndpoint(prefs.tvConsoleUrl)?.let { "${it.origin}/••••••" }
@@ -157,9 +157,26 @@ internal class ProfileTabView(
                 setTextColor(MobileStyle.textPrimary)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
-            topTools.addView(MobileStyle.chip(activity, if (MobileStyle.isDark) "☀ 切亮白" else "🌙 切暗夜", false) {
-                onToggleTheme.invoke()
+            val themeBtn = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                val baseBg = MobileStyle.roundedBg(MobileStyle.bgSurface, 18, activity, MobileStyle.border, 1)
+                background = MobileStyle.ripple(activity, baseBg, 18)
+                minimumHeight = dp(36)
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                setOnClickListener { onToggleTheme.invoke() }
+            }
+            themeBtn.addView(ImageView(activity).apply {
+                setImageDrawable(MobileIcons.drawable(activity, MobileIcons.Kind.THEME, 15, MobileStyle.accentText))
+                layoutParams = LinearLayout.LayoutParams(dp(15), dp(15)).apply { marginEnd = dp(6) }
             })
+            themeBtn.addView(TextView(activity).apply {
+                text = if (MobileStyle.isDark) "切亮白" else "切暗夜"
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(MobileStyle.textPrimary)
+            })
+            topTools.addView(themeBtn)
             accBox.addView(topTools)
         }
         val topProfileRow = LinearLayout(activity).apply {
@@ -219,14 +236,15 @@ internal class ProfileTabView(
             }
             cell.addView(TextView(activity).apply {
                 counts.add(this)
-                text = "–"
+                text = "—"
                 textSize = 17f
                 typeface = Typeface.DEFAULT_BOLD
+                fontFeatureSettings = "tnum"
                 setTextColor(MobileStyle.textPrimary)
             })
             cell.addView(TextView(activity).apply {
                 text = label
-                textSize = 11.5f
+                textSize = 12f
                 setTextColor(MobileStyle.textMuted)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -442,7 +460,7 @@ internal class ProfileTabView(
             ).apply { bottomMargin = dp(10) }
         })
         val uBtns = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-        uBtns.addView(MobileStyle.button(activity, "检查最新版本", primary = true) {
+        uBtns.addView(MobileStyle.button(activity, "检查最新版本", primary = false) {
             updater.check(manual = true)
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -450,7 +468,7 @@ internal class ProfileTabView(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { marginEnd = dp(8) }
         })
-        upgrade = MobileStyle.button(activity, "立即更新") {
+        upgrade = MobileStyle.button(activity, "立即更新", primary = true) {
             updater.availableUpdate?.let { updater.showUpdateDialog(it) }
         }
         uBtns.addView(upgrade)

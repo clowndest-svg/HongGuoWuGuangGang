@@ -2981,7 +2981,7 @@ class MainActivity : Activity() {
             nav.forEach { it.nextFocusDownId = buttons[index].id }
         }
         render(settingsGroup)
-        parent.addView(text("↑↓ 选择  ·  → 进入选项  ·  ← 返回分类  ·  返回：分类 / 顶部导航", 12f, Color.rgb(112, 122, 140)).apply { setPadding(0, dp(12), 0, 0) })
+        parent.addView(text("↑↓ 选择  ·  → 进入选项  ·  ← 返回分类  ·  返回：分类 / 顶部导航", 12f, TvStyle.muted).apply { setPadding(0, dp(12), 0, 0) })
         val scale = if (restoreInterfaceScaleFocus) settingsRows.firstOrNull { it.tag == "interface-scale" } else null
         restoreInterfaceScaleFocus = false
         val focused = scale ?: settingsRows.getOrNull(settingsPositions[settingsGroup].coerceAtMost(settingsRows.lastIndex))
@@ -4893,31 +4893,31 @@ class MainActivity : Activity() {
             Switch(this).apply {
                 isChecked = relayStore.enabled
                 text = "启用伴机代解码（仅 bytevc2 兜底）"
+                setTextColor(TvStyle.text)
+                textSize = 15f
+                minHeight = dp(44)
+                setPadding(0, dp(6), 0, dp(10))
             }
         val hostInput =
-            EditText(this).apply {
-                hint = "伴机地址，如 192.168.1.100:46521"
+            TvVisual.input(this, "伴机地址，如 192.168.1.100:46521").apply {
                 setText(relayStore.host)
-                setSingleLine(true)
             }
         val tokenInput =
-            EditText(this).apply {
-                hint = "伴机令牌（伴机电脑启动日志可查）"
+            TvVisual.input(this, "伴机令牌（伴机电脑启动日志可查）").apply {
                 setText(relayStore.token)
-                setSingleLine(true)
             }
         container.addView(toggle)
-        container.addView(hostInput)
-        container.addView(tokenInput)
+        container.addView(hostInput, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        container.addView(tokenInput, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
         val searchStatus =
             TextView(this).apply {
-                setTextColor(muted)
+                setTextColor(TvStyle.muted)
                 textSize = 13f
-                setPadding(0, dp(6), 0, 0)
+                setPadding(0, dp(8), 0, 0)
             }
         val toolsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val searchButton = Button(this).apply { text = "搜索伴机" }
-        val qrButton = Button(this).apply { text = "扫码输入" }
+        val searchButton = TvVisual.button(this, "搜索伴机", primaryAction = false)
+        val qrButton = TvVisual.button(this, "扫码输入", primaryAction = false)
         var discoveryCancel: java.io.Closeable? = null
         lateinit var dialog: AlertDialog
         searchButton.setOnClickListener {
@@ -4940,7 +4940,7 @@ class MainActivity : Activity() {
                         }
                         else -> {
                             searchStatus.text = "发现 ${hosts.size} 台伴机，请选择"
-                            AlertDialog.Builder(this@MainActivity)
+                            val picker = AlertDialog.Builder(this@MainActivity)
                                 .setTitle("发现多台伴机")
                                 .setItems(hosts.toTypedArray()) { _, picked ->
                                     if (!isFinishing && !isDestroyed && relayDialog === dialog && dialog.isShowing) {
@@ -4949,6 +4949,7 @@ class MainActivity : Activity() {
                                     }
                                 }
                                 .show()
+                            TvVisual.styleAlertDialog(picker)
                         }
                     }
                 }
@@ -4983,7 +4984,7 @@ class MainActivity : Activity() {
                 }
             }
         }
-        toolsRow.addView(searchButton, LinearLayout.LayoutParams(0, -2, 1f))
+        toolsRow.addView(searchButton, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
         toolsRow.addView(qrButton, LinearLayout.LayoutParams(0, -2, 1f))
         container.addView(toolsRow, LinearLayout.LayoutParams(-1, -2))
         container.addView(searchStatus)
@@ -5057,6 +5058,7 @@ class MainActivity : Activity() {
             } else false
         }
         dialog.show()
+        TvVisual.styleAlertDialog(dialog)
     }
 
     private fun playerFailure(problem: Throwable) {

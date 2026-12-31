@@ -1,6 +1,6 @@
 <template>
   <div class="shell">
-    <!-- 顶部哔哩哔哩 PC 风格无边框标题栏 -->
+    <!-- 顶部无边框桌面标题栏（对齐 DESIGN.md 统一矢量图标与键盘可达语义） -->
     <header class="topbar drag-region">
       <div class="brand-area no-drag">
         <button
@@ -8,65 +8,62 @@
           type="button"
           class="nav-back-btn"
           title="返回首页"
+          aria-label="返回首页"
           @click="selectNav('home')"
         >
-          ←
+          <UiIcon name="arrow-left" :size="15" />
         </button>
-        <div class="brand" @click="selectNav('home')">
+        <button type="button" class="brand" aria-label="返回红果短剧首页" @click="selectNav('home')">
           <span class="bili-tv-logo" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M7.5 3.5L10.5 7M16.5 3.5L13.5 7" />
-              <rect x="3" y="7" width="18" height="13" rx="3.5" />
-              <path d="M8.5 12.5L10.2 14.2M15.5 12.5L13.8 14.2" />
-            </svg>
+            <UiIcon name="tv" :size="18" :stroke-width="2" />
           </span>
           <span class="brand-name">红果短剧</span>
           <span class="brand-tag">PC</span>
-        </div>
+        </button>
       </div>
 
-      <!-- 居中 B 站风格圆角胶囊搜索栏 -->
+      <!-- 居中圆角胶囊搜索表单（原生回车提交） -->
       <div class="search-box no-drag">
-        <div class="search-pill">
+        <form class="search-pill" role="search" @submit.prevent="catalog.runSearch(catalog.searchText.value, 1)">
           <input
             v-model="catalog.searchText.value"
             maxlength="80"
-            type="text"
+            type="search"
+            aria-label="搜索短剧、主角或热门题材"
             placeholder="搜索短剧、主角或热门题材…"
             @input="catalog.onSearchInput"
-            @keydown.enter="catalog.runSearch(catalog.searchText.value, 1)"
           />
           <button
             v-if="catalog.searchText.value"
             type="button"
             class="search-clear-btn"
             title="清空"
+            aria-label="清空搜索词"
             @click="catalog.searchText.value = ''; catalog.clearSuggestions()"
           >
-            ✕
+            <UiIcon name="close" :size="13" />
           </button>
           <button
-            type="button"
+            type="submit"
             class="search-submit-btn"
             title="搜索"
-            @click="catalog.runSearch(catalog.searchText.value, 1)"
+            aria-label="执行搜索"
           >
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="11" cy="11" r="7" />
-              <path d="M20 20l-3.8-3.8" />
-            </svg>
+            <UiIcon name="search" :size="16" :stroke-width="2.1" />
           </button>
-        </div>
-        <div v-if="catalog.suggestions.value.length" class="suggest-dropdown card">
-          <div
+        </form>
+        <div v-if="catalog.suggestions.value.length" class="suggest-dropdown card" role="listbox" aria-label="搜索联想词">
+          <button
             v-for="word in catalog.suggestions.value"
             :key="word"
+            type="button"
             class="suggest-item"
+            role="option"
             @click="catalog.runSearch(word, 1)"
           >
-            <span class="suggest-icon">🔍</span>
+            <UiIcon name="search" :size="13" class="suggest-icon" />
             <span>{{ word }}</span>
-          </div>
+          </button>
         </div>
       </div>
 
@@ -82,22 +79,34 @@
       <div class="top-tools no-drag">
         <button
           type="button"
-          class="btn theme-toggle-btn"
-          :title="themeMode === 'light' ? '切换深色暗夜模式' : '切换 B 站经典亮白模式'"
+          class="btn btn-subtle theme-toggle-btn"
+          :title="themeMode === 'light' ? '切换深色暗夜模式' : '切换经典亮白模式'"
           @click="toggleTheme"
         >
-          {{ themeMode === 'light' ? '🌙 暗夜' : '☀ 亮白' }}
+          <UiIcon :name="themeMode === 'light' ? 'moon' : 'sun'" :size="14" />
+          <span>{{ themeMode === 'light' ? '暗夜' : '亮白' }}</span>
         </button>
-        <button class="btn" :class="{ 'btn-primary': updateStatus.status === 'available' }" @click="onUpdatePillClick">
+        <button
+          type="button"
+          class="btn btn-subtle"
+          :class="{ 'btn-primary': updateStatus.status === 'available' }"
+          @click="onUpdatePillClick"
+        >
           {{ updatePillText }}
         </button>
-        <button class="btn" @click="selectNav('relay')">
+        <button type="button" class="btn btn-subtle" @click="selectNav('relay')">
           伴机 {{ library.relayInfo.running ? '已开' : '未开' }}
         </button>
-        <button class="btn keep-compact" :class="{ 'btn-primary': miniMode }" @click="toggleMini">
+        <button
+          type="button"
+          class="btn keep-compact"
+          :class="miniMode ? 'btn-accent-soft' : 'btn-subtle'"
+          @click="toggleMini"
+        >
           {{ miniMode ? '还原窗口' : '置顶小窗' }}
         </button>
         <button
+          type="button"
           class="user-pill"
           @click="library.account.signedIn ? selectNav('profile') : (showLoginModal = true)"
         >
@@ -107,24 +116,32 @@
           <span class="user-name">{{ library.account.signedIn ? library.account.nickname : '登录' }}</span>
         </button>
         <div class="win-controls">
-          <button class="win-btn" title="最小化" @click="winMin">—</button>
-          <button class="win-btn" title="最大化" @click="winMax">□</button>
-          <button class="win-btn close" title="关闭" @click="winClose">✕</button>
+          <button type="button" class="win-btn" title="最小化" aria-label="最小化窗口" @click="winMin">
+            <UiIcon name="minimize" :size="14" />
+          </button>
+          <button type="button" class="win-btn" title="最大化" aria-label="最大化或还原窗口" @click="winMax">
+            <UiIcon name="maximize" :size="13" />
+          </button>
+          <button type="button" class="win-btn close" title="关闭" aria-label="关闭窗口" @click="winClose">
+            <UiIcon name="close" :size="14" />
+          </button>
         </div>
       </div>
     </header>
 
     <div class="workspace">
-      <!-- 左侧哔哩哔哩 PC 客户端极简导航栏 -->
-      <nav class="rail">
+      <!-- 左侧 72px 紧凑矢量导航栏（适配 1280x720 完整展示不裁切） -->
+      <nav class="rail" aria-label="主导航">
         <button
           v-for="item in navItems"
           :key="item.id"
+          type="button"
           class="rail-btn"
           :class="{ active: nav === item.id }"
+          :aria-current="nav === item.id ? 'page' : undefined"
           @click="selectNav(item.id)"
         >
-          <span class="rail-glyph">{{ item.glyph }}</span>
+          <UiIcon :name="item.icon" :size="18" class="rail-glyph" />
           <span class="rail-label">{{ item.label }}</span>
         </button>
       </nav>
@@ -171,8 +188,8 @@
                 <span v-if="playback.currentSeries.value && playback.currentEpisodes.value.length" class="watch-ep-pill">
                   第 {{ playback.episodeIndex.value + 1 }}/{{ playback.currentEpisodes.value.length }} 集
                 </span>
-                <span v-if="playback.seriesRating.value > 0" class="watch-score-pill">
-                  ★ {{ playback.seriesRating.value.toFixed(1) }}
+                <span v-if="playback.seriesRating.value > 0" class="watch-score-pill tabular-nums">
+                  <UiIcon name="star" :size="12" /> {{ playback.seriesRating.value.toFixed(1) }}
                 </span>
                 <button
                   v-if="playback.currentSeries.value"
@@ -460,7 +477,7 @@
     </div>
 
     <div v-if="toastMsg" class="global-toast" role="alert">{{ toastMsg }}</div>
-    <button v-if="bridgeFailed" class="global-toast btn" style="top: 110px" @click="initialize">重连本地服务</button>
+    <button v-if="bridgeFailed" type="button" class="global-toast reconnect-toast btn" @click="initialize">重连本地服务</button>
 
     <LoginModal
       :visible="showLoginModal"
@@ -504,6 +521,7 @@ import RelayView from './components/RelayView.vue';
 import RightInspector from './components/RightInspector.vue';
 import SettingsView from './components/SettingsView.vue';
 import TheaterView from './components/TheaterView.vue';
+import UiIcon, { type UiIconName } from './components/UiIcon.vue';
 import UpdateModal, { type UpdateStatusState } from './components/UpdateModal.vue';
 import VideoTheatre from './components/VideoTheatre.vue';
 import { useAccountLibrary } from './composables/useAccountLibrary';
@@ -516,19 +534,19 @@ type NavKey = 'home' | 'feed' | 'theater' | 'ranking' | 'favorites' | 'history' 
 type LibraryTabKey = 'favorites' | 'history' | 'reservations' | 'extras';
 
 // 版本声明受 tools/test_release_contract.py 发布契约校验，须保留精确语义化版本回退字面量。
-const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.17';
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.19';
 const nav = ref<NavKey>('home');
-const navItems: Array<{ id: NavKey; glyph: string; label: string }> = [
-  { id: 'home', glyph: '⌂', label: '首页' },
-  { id: 'feed', glyph: '▶', label: '随心看' },
-  { id: 'theater', glyph: '⌘', label: '剧场' },
-  { id: 'ranking', glyph: '★', label: '榜单' },
-  { id: 'favorites', glyph: '♥', label: '收藏' },
-  { id: 'history', glyph: '⏱', label: '历史' },
-  { id: 'reservations', glyph: '🔔', label: '预约' },
-  { id: 'extras', glyph: '⚑', label: '书签' },
-  { id: 'relay', glyph: '◈', label: '伴机' },
-  { id: 'profile', glyph: '⚙', label: '设置' },
+const navItems: Array<{ id: NavKey; icon: UiIconName; label: string }> = [
+  { id: 'home', icon: 'home', label: '首页' },
+  { id: 'feed', icon: 'play', label: '随心看' },
+  { id: 'theater', icon: 'grid', label: '剧场' },
+  { id: 'ranking', icon: 'ranking', label: '榜单' },
+  { id: 'favorites', icon: 'heart', label: '收藏' },
+  { id: 'history', icon: 'clock', label: '历史' },
+  { id: 'reservations', icon: 'bell', label: '预约' },
+  { id: 'extras', icon: 'bookmark', label: '书签' },
+  { id: 'relay', icon: 'cast', label: '伴机' },
+  { id: 'profile', icon: 'settings', label: '设置' },
 ];
 
 const libraryTab = computed<LibraryTabKey | null>(() => {
@@ -949,13 +967,14 @@ onBeforeUnmount(() => {
 }
 .topbar {
   height: 56px;
+  flex-shrink: 0;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 14px;
-  gap: 14px;
+  padding: 0 16px;
+  gap: 12px;
 }
 .brand-area {
   display: flex;
@@ -971,19 +990,23 @@ onBeforeUnmount(() => {
   background: var(--bg-surface);
   color: var(--text-main);
   cursor: pointer;
-  font-size: 14px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
 .nav-back-btn:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--accent-ink);
+  color: var(--accent-ink);
 }
 .brand {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  border-radius: var(--radius-md);
+  color: var(--text-main);
   cursor: pointer;
 }
 .bili-tv-logo {
@@ -992,28 +1015,29 @@ onBeforeUnmount(() => {
   justify-content: center;
   width: 30px;
   height: 30px;
-  border-radius: 9px;
+  border-radius: var(--radius-md);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .brand-name {
   font-weight: 800;
-  font-size: 15.5px;
+  font-size: 16px;
   letter-spacing: 0.01em;
   color: var(--text-main);
 }
 .brand-tag {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--accent);
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-ink);
   color: #ffffff;
 }
 .search-box {
   position: relative;
   flex: 1;
   max-width: 460px;
+  min-width: 180px;
 }
 .search-pill {
   display: flex;
@@ -1023,11 +1047,11 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   border-radius: 999px;
   padding: 0 4px 0 14px;
-  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
 }
 .search-pill:focus-within {
   background: var(--bg-panel);
-  border-color: var(--bili-blue);
+  border-color: var(--focus-ring);
   box-shadow: 0 0 0 3px var(--bili-blue-soft);
 }
 .search-pill input {
@@ -1051,7 +1075,9 @@ onBeforeUnmount(() => {
   color: var(--text-muted);
   cursor: pointer;
   border-radius: 50%;
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .search-clear-btn:hover {
   color: var(--text-main);
@@ -1071,7 +1097,7 @@ onBeforeUnmount(() => {
   transition: background 0.15s ease, color 0.15s ease;
 }
 .search-submit-btn:hover {
-  background: var(--accent);
+  background: var(--accent-ink);
   color: #ffffff;
 }
 .suggest-dropdown {
@@ -1079,11 +1105,16 @@ onBeforeUnmount(() => {
   top: 42px;
   left: 0;
   right: 0;
-  z-index: 40;
+  z-index: var(--z-dropdown);
   padding: 6px 0;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
 }
 .suggest-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-main);
+  text-align: left;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1093,16 +1124,15 @@ onBeforeUnmount(() => {
 }
 .suggest-item:hover {
   background: var(--bg-surface);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .suggest-icon {
-  font-size: 12px;
-  opacity: 0.7;
+  color: var(--text-muted);
 }
 .top-tools {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-shrink: 0;
 }
 .theme-toggle-btn {
@@ -1119,22 +1149,22 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   background: var(--bg-panel);
   color: var(--text-main);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 .user-pill:hover {
-  border-color: var(--accent);
+  border-color: var(--accent-ink);
   background: var(--accent-soft);
 }
 .user-avatar {
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  background: var(--bili-blue);
+  background: var(--bili-blue-ink);
   color: #ffffff;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   display: inline-flex;
   align-items: center;
@@ -1154,22 +1184,24 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 2px;
   margin-left: 4px;
-  padding-left: 6px;
+  padding-left: 8px;
   border-left: 1px solid var(--border);
 }
 .workspace {
   flex: 1;
   display: flex;
   min-height: 0;
+  overflow: hidden;
 }
 .rail {
   width: 72px;
+  flex-shrink: 0;
   background: var(--bg-panel);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  padding: 10px 6px;
-  gap: 4px;
+  padding: 8px 6px;
+  gap: 2px;
   overflow-y: auto;
 }
 .rail-btn {
@@ -1177,8 +1209,8 @@ onBeforeUnmount(() => {
   background: transparent;
   border: none;
   color: var(--text-sub);
-  border-radius: 10px;
-  padding: 8px 4px;
+  border-radius: var(--radius-md);
+  padding: 6px 4px;
   cursor: pointer;
   display: flex;
   flex-direction: column;
@@ -1193,7 +1225,7 @@ onBeforeUnmount(() => {
 }
 .rail-btn.active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-weight: 600;
 }
 .rail-btn.active::before {
@@ -1204,14 +1236,14 @@ onBeforeUnmount(() => {
   bottom: 22%;
   width: 3px;
   border-radius: 0 3px 3px 0;
-  background: var(--accent);
-}
-.rail-glyph {
-  font-size: 16px;
-  line-height: 1.1;
+  background: var(--accent-ink);
 }
 .rail-label {
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1.2;
+}
+.reconnect-toast {
+  top: 112px;
 }
 .stage {
   flex: 1;
@@ -1294,20 +1326,25 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 .watch-ep-pill {
-  font-size: 11.5px;
+  font-size: 12px;
   padding: 2px 8px;
   border-radius: 999px;
   background: var(--bili-blue-soft);
-  color: var(--bili-blue);
+  color: var(--bili-blue-ink);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .watch-score-pill {
-  font-size: 11.5px;
-  padding: 2px 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(245, 158, 11, 0.14);
+  background: var(--warning-soft);
   color: var(--warning);
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 .watch-actions-cluster {
   display: flex;

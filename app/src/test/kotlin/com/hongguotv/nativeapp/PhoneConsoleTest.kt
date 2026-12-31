@@ -55,7 +55,7 @@ class PhoneConsoleTest {
                 .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
             server.start()
             val http = get(account, "phoneHttp") as OkHttpClient
-            val call = http.newCall(Request.Builder().url(server.url("/sms")).build())
+            val call = http.newCall(Request.Builder().url("http://127.0.0.1:${server.port}/sms").build())
             val request = caller.submit<Boolean> { runCatching { call.execute().close() }.isFailure }
             assertNotNull(server.takeRequest(3, TimeUnit.SECONDS))
             account.destroy()

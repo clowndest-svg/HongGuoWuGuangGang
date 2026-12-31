@@ -44,3 +44,7 @@ desktop/resources/bridge/*.jar
 # 官网门户构建产物与依赖
 portal/node_modules/
 portal/dist/
+
+# Python 字节码缓存
+__pycache__/
+*.py[cod]

@@ -167,8 +167,8 @@ class ArtworkLoaderTest {
             )
             layout(activity.window.decorView, 960, 540)
 
-            val urlA = server.url("/drama-a.png").toString()
-            val urlB = server.url("/drama-b.png").toString()
+            val urlA = "http://127.0.0.1:${server.port}/drama-a.png"
+            val urlB = "http://127.0.0.1:${server.port}/drama-b.png"
             loader.load(view, urlA, ArtworkLoader.PRIORITY_FOCUSED, keepPrevious = true)
             waitUntil { view.drawable != null }
             assertNotNull(view.drawable)
@@ -212,7 +212,7 @@ class ArtworkLoaderTest {
             activity.setContentView(container)
             layout(activity.window.decorView, 960, 540)
 
-            val url = server.url("/transient-detach.png").toString()
+            val url = "http://127.0.0.1:${server.port}/transient-detach.png"
             loader.load(view, url, ArtworkLoader.PRIORITY_FOCUSED)
             assertTrue(firstStarted.await(3, TimeUnit.SECONDS))
 
@@ -260,10 +260,10 @@ class ArtworkLoaderTest {
             val blocker = ImageView(activity)
             root.addView(blocker, FrameLayout.LayoutParams(100, 100))
             layout(activity.window.decorView, 960, 540)
-            loader.load(blocker, server.url("/blocker").toString(), ArtworkLoader.PRIORITY_FOCUSED)
+            loader.load(blocker, "http://127.0.0.1:${server.port}/blocker", ArtworkLoader.PRIORITY_FOCUSED)
             assertTrue(blockerStarted.await(3, TimeUnit.SECONDS))
 
-            val urls = (1..25).map { idx -> server.url("/card-$idx.png").toString() }
+            val urls = (1..25).map { idx -> "http://127.0.0.1:${server.port}/card-$idx.png" }
             urls.forEach { url ->
                 val iv = ImageView(activity)
                 root.addView(iv, FrameLayout.LayoutParams(100, 100))

@@ -26,8 +26,14 @@
       <div class="pref-row">
         <span class="pref-label">界面主题</span>
         <div class="row-actions">
-          <button class="chip" :class="{ active: themeMode === 'light' }" @click="emit('update:themeMode', 'light')">☀ B 站亮白</button>
-          <button class="chip" :class="{ active: themeMode === 'dark' }" @click="emit('update:themeMode', 'dark')">🌙 深色暗夜</button>
+          <button type="button" class="chip" :class="{ active: themeMode === 'light' }" @click="emit('update:themeMode', 'light')">
+            <UiIcon name="sun" :size="14" />
+            <span>经典亮白</span>
+          </button>
+          <button type="button" class="chip" :class="{ active: themeMode === 'dark' }" @click="emit('update:themeMode', 'dark')">
+            <UiIcon name="moon" :size="14" />
+            <span>深色暗夜</span>
+          </button>
         </div>
       </div>
       <div class="pref-row">
@@ -65,12 +71,12 @@
 
     <div class="card panel-card">
       <h3>客户端与转码引擎状态</h3>
-      <p class="row-sub">软件版本：红果短剧电脑版 v{{ appVersion }}（com.hongguotv.desktop）</p>
+      <p class="row-sub tabular-nums">软件版本：红果短剧电脑版 v{{ appVersion }}（com.hongguotv.desktop）</p>
       <p class="row-sub">内置转码：{{ health.ffmpegOk ? `FFmpeg 已就绪 (${health.ffmpegVersion})` : '直连播放模式' }}</p>
       <p class="row-sub">更新通道：HTTPS 安全直连（RSA-2048 签名校验）</p>
       <div class="row-actions settings-actions">
-        <button class="btn btn-primary" @click="emit('checkUpdate')">检查服务器最新版本</button>
-        <button v-if="updateStatus.status === 'available'" class="btn" @click="emit('openUpdateModal')">
+        <button type="button" class="btn btn-accent-soft" @click="emit('checkUpdate')">检查服务器最新版本</button>
+        <button v-if="updateStatus.status === 'available'" type="button" class="btn btn-primary" @click="emit('openUpdateModal')">
           立即更新 v{{ updateStatus.update?.versionName }}
         </button>
       </div>
@@ -80,6 +86,7 @@
 
 <script setup lang="ts">
 import type { AudioBoostLevel, CasLevel } from '../composables/useWebGlCas';
+import UiIcon from './UiIcon.vue';
 import type { UpdateStatusState } from './UpdateModal.vue';
 
 defineProps<{

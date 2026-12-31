@@ -127,7 +127,13 @@ onBeforeUnmount(() => {
   <header class="topbar">
     <div class="container topbar-inner">
       <a href="#/" class="brand" @click.prevent="goHome">
-        <span class="brand-dot" aria-hidden="true" />
+        <span class="brand-mark" aria-hidden="true">
+          <svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M7.5 3.5 10.5 7M16.5 3.5 13.5 7" />
+            <rect x="3" y="7" width="18" height="13" rx="3.5" />
+            <path d="M8.5 12.5 10.2 14.2M15.5 12.5 13.8 14.2" />
+          </svg>
+        </span>
         <span>{{ catalog?.site.title ?? '自研软件发布中心' }}</span>
       </a>
       <button
@@ -136,7 +142,10 @@ onBeforeUnmount(() => {
         :disabled="!catalog"
         @click="openManualReward"
       >
-        ☕ 友情打赏
+        <svg class="icon-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 19.5c-5.8-4.1-8.5-7.6-7.3-10.7 1-2.5 4.2-3 7.3-.4 3.1-2.6 6.3-2.1 7.3.4 1.2 3.1-1.5 6.6-7.3 10.7Z" />
+        </svg>
+        <span>友情打赏</span>
       </button>
     </div>
   </header>
@@ -153,8 +162,12 @@ onBeforeUnmount(() => {
         {{ loading ? '正在重试…' : '重新加载' }}
       </button>
     </div>
-    <div v-else-if="!catalog" class="load-box" role="status" aria-live="polite">
-      正在加载最新软件清单…
+    <div v-else-if="!catalog" class="skeleton-wrap" role="status" aria-live="polite" aria-label="正在加载最新软件清单">
+      <div class="skeleton-hero" />
+      <div class="skeleton-grid">
+        <div class="skeleton-card" />
+        <div class="skeleton-card" />
+      </div>
     </div>
     <AppDetailView
       v-else-if="currentApp"
@@ -191,13 +204,36 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .load-box {
-  margin-top: 40px;
+  margin-top: 32px;
   padding: 32px;
-  border-radius: 16px;
+  border-radius: var(--radius-lg);
   background: var(--bg-elev);
   border: 1px solid var(--border);
   text-align: center;
   color: var(--text-secondary);
+}
+.skeleton-wrap {
+  padding: 24px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.skeleton-hero {
+  height: 76px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+}
+.skeleton-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  gap: 16px;
+}
+.skeleton-card {
+  height: 180px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
 }
 .load-error-box {
   display: flex;

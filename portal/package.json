@@ -8,7 +8,9 @@
     "dev": "vite",
     "type-check": "vue-tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
-    "build": "vite build"
+    "build": "vite build",
+    "check": "npm run type-check && npm test && npm run build",
+    "audit:ui": "node scripts/audit-ui.mjs"
   },
   "dependencies": {
     "vue": "^3.5.13"

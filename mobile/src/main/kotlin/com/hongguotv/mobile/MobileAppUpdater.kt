@@ -26,7 +26,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
 /**
- * 手机/平板端 RSA-2048 签名自动更新器（连接 http://124.220.54.64/hongguotv/mobile/manifest.json）。
+ * 手机/平板端 RSA-2048 签名自动更新器（主源 https://www.scientificexploration.art/hongguotv/mobile/manifest.json，备用 http://124.220.54.64/hongguotv/mobile/manifest.json）。
  */
 internal class MobileAppUpdater(
     private val activity: Activity,
@@ -105,7 +105,7 @@ internal class MobileAppUpdater(
         onAcceptedVersion = { ver ->
             prefs.edit().putLong("high_water", maxOf(ver, prefs.getLong("high_water", 0L))).apply()
         },
-        host = "124.220.54.64",
+        host = SelfHostedUpdateSource.DEFAULT_FALLBACK_HOST,
         port = 80,
         basePath = "/hongguotv/mobile",
         sdk = Build.VERSION.SDK_INT,
@@ -229,7 +229,7 @@ internal class MobileAppUpdater(
         activeDialog?.dismiss()
         val notes = update.notes.ifBlank { "包含清晰度提升、扩展功能优化与稳定性改进。" }
         activeDialog = MobileStyle.showDialog(
-            AlertDialog.Builder(activity)
+            MobileStyle.dialogBuilder(activity)
                 .setTitle("发现新版本 v${update.versionName}")
                 .setMessage("大小：${"%.2f".format(update.size / 1024.0 / 1024.0)} MB\n\n$notes")
                 .setPositiveButton("立即下载安装") { _, _ -> downloadAndInstall(update) }
@@ -291,7 +291,7 @@ internal class MobileAppUpdater(
         deferred = false
         if (Build.VERSION.SDK_INT >= 26 && !activity.packageManager.canRequestPackageInstalls()) {
             activeDialog = MobileStyle.showDialog(
-                AlertDialog.Builder(activity)
+                MobileStyle.dialogBuilder(activity)
                     .setTitle("需要开启安装权限")
                     .setMessage("请在系统设置中允许「红果短剧」安装未知应用，授权后将自动继续升级。")
                     .setPositiveButton("去开启") { _, _ ->
@@ -352,7 +352,7 @@ internal class MobileAppUpdater(
         if (!foreground) return
         activeDialog?.dismiss()
         activeDialog = MobileStyle.showDialog(
-            AlertDialog.Builder(activity)
+            MobileStyle.dialogBuilder(activity)
                 .setTitle(title)
                 .setMessage(message)
                 .setPositiveButton("知道了", null),

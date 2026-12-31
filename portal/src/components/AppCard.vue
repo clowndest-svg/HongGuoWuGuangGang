@@ -83,13 +83,13 @@ function handleCardClick(event: MouseEvent) {
 .app-card {
   background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   padding: 16px;
   cursor: pointer;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+  transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
 }
 .app-card:hover {
   transform: translateY(-2px);
@@ -97,7 +97,7 @@ function handleCardClick(event: MouseEvent) {
   border-color: var(--border-accent);
 }
 .app-card:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
   transform: translateY(-2px);
   background: var(--bg-card-hover);
@@ -111,7 +111,7 @@ function handleCardClick(event: MouseEvent) {
 .app-icon {
   width: 52px;
   height: 52px;
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   object-fit: cover;
   flex-shrink: 0;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
@@ -120,10 +120,10 @@ function handleCardClick(event: MouseEvent) {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, var(--accent-soft), rgba(255, 255, 255, 0.08));
+  background: var(--accent-soft);
   border: 1px solid var(--border-accent);
-  color: #ff9e9f;
-  font-size: 22px;
+  color: var(--accent-ink);
+  font-size: 20px;
   font-weight: 800;
 }
 .card-head {
@@ -137,12 +137,12 @@ function handleCardClick(event: MouseEvent) {
   flex-wrap: wrap;
 }
 .title-row h3 {
-  font-size: 16.5px;
+  font-size: 16px;
   font-weight: 700;
 }
 .subtitle {
-  margin-top: 3px;
-  font-size: 12.5px;
+  margin-top: 4px;
+  font-size: 13px;
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -151,39 +151,40 @@ function handleCardClick(event: MouseEvent) {
 .plat-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
 .plat-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   padding: 4px 8px;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.04);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
   border: 1px solid var(--border);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .plat-name {
   color: var(--text);
 }
 .plat-ver {
-  color: #6ee7b7;
+  color: var(--success-ink);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 .card-foot {
   margin-top: auto;
-  padding-top: 9px;
+  padding-top: 10px;
   border-top: 1px solid var(--border);
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .free-tag {
-  color: #6ee7b7;
+  color: var(--success-ink);
 }
 .enter-link {
-  color: #ff9e9f;
+  color: var(--accent-ink);
   font-weight: 600;
 }
 

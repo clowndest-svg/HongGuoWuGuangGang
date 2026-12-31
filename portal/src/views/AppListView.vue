@@ -192,41 +192,42 @@ const filteredApps = computed(() => {
   gap: 7px;
 }
 .tab-btn {
-  padding: 7px 12px;
-  border-radius: 9px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background: var(--bg-elev);
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 13px;
   white-space: nowrap;
 }
 .tab-btn:focus-visible,
 .reset-btn:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .tab-btn.active {
   background: var(--accent-soft);
   border-color: var(--border-accent);
-  color: #ff9e9f;
+  color: var(--accent-ink);
   font-weight: 600;
 }
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
-  gap: 14px;
+  gap: 16px;
 }
 .coming-card {
-  border: 1px dashed rgba(255, 255, 255, 0.14);
-  border-radius: 14px;
-  padding: 18px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  padding: 20px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   text-align: center;
   color: var(--text-muted);
-  min-height: 170px;
+  min-height: 172px;
 }
 .coming-plus {
   width: 36px;

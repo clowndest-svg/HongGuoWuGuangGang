@@ -63,7 +63,7 @@ function makePlatform(overrides = {}) {
     deviceSupport: 'Windows 10/11',
     downloadUrl: '/hongguotv/desktop/HongGuo-Desktop-Setup.exe',
     mirrorUrl: VALID_EXE_MIRROR,
-    manifestUrl: 'https://scientificexploration.art/hongguotv/desktop/manifest.json',
+    manifestUrl: 'https://www.scientificexploration.art/hongguotv/desktop/manifest.json',
     fallbackVersion: '1.0.16',
     fallbackSizeText: '约 166.71 MB',
     installSteps: [],
@@ -115,13 +115,13 @@ test('sanitizeMirrorUrl: 拦截路径穿越、反斜杠、查询参数、锚点�
   }
 });
 
-test('sanitizePortalUrl: 允许相对路径与官方域名，拦截 /\\evil.com、javascript:、凭据与非受信任主机', () => {
+test('sanitizePortalUrl: 允许相对路径与官方 www 域名，拦截旧裸域、/\\evil.com、javascript:、凭据与非受信任主机', () => {
   // 允许列表
   assert.equal(sanitizePortalUrl('./assets/apps/hongguo-icon.png'), './assets/apps/hongguo-icon.png');
   assert.equal(sanitizePortalUrl('/hongguotv/desktop/HongGuo-Desktop-Setup.exe'), '/hongguotv/desktop/HongGuo-Desktop-Setup.exe');
   assert.equal(
-    sanitizePortalUrl('https://scientificexploration.art/hongguotv/desktop/manifest.json'),
-    'https://scientificexploration.art/hongguotv/desktop/manifest.json',
+    sanitizePortalUrl('https://www.scientificexploration.art/hongguotv/desktop/manifest.json'),
+    'https://www.scientificexploration.art/hongguotv/desktop/manifest.json',
   );
   assert.equal(
     sanitizePortalUrl('https://www.scientificexploration.art/hongguotv/manifest.json'),
@@ -134,6 +134,7 @@ test('sanitizePortalUrl: 允许相对路径与官方域名，拦截 /\\evil.com�
 
   // 拒绝列表
   const blocked = [
+    'https://scientificexploration.art/hongguotv/desktop/manifest.json',
     '/\\evil.com/malware.apk',
     '\\/evil.com/malware.apk',
     '\\\\evil.com\\share\\a.exe',
@@ -143,13 +144,13 @@ test('sanitizePortalUrl: 允许相对路径与官方域名，拦截 /\\evil.com�
     'javascript:alert(1)',
     'JAVASCRIPT:void(0)',
     'data:text/html,<script>alert(1)</script>',
-    'https://user:pass@scientificexploration.art/hongguotv/manifest.json',
+    'https://user:pass@www.scientificexploration.art/hongguotv/manifest.json',
     'https://user@124.220.54.64/hongguotv/manifest.json',
-    'https://:@scientificexploration.art/hongguotv/manifest.json',
+    'https://:@www.scientificexploration.art/hongguotv/manifest.json',
     'https://evil.com/hongguotv/manifest.json',
-    'https://scientificexploration.art.evil.com/hongguotv/manifest.json',
-    'ftp://scientificexploration.art/file.apk',
-    'https://scientificexploration.art\\@evil.com/file.apk',
+    'https://www.scientificexploration.art.evil.com/hongguotv/manifest.json',
+    'ftp://www.scientificexploration.art/file.apk',
+    'https://www.scientificexploration.art\\@evil.com/file.apk',
   ];
 
   for (const url of blocked) {
@@ -242,7 +243,7 @@ test('fetchPlatformLiveManifest: 跨端 packageName 不匹配被拒绝（防 TV/
     makePlatform({
       key: 'tv',
       fallbackVersion: '0.16.54',
-      manifestUrl: 'https://scientificexploration.art/hongguotv/manifest.json',
+      manifestUrl: 'https://www.scientificexploration.art/hongguotv/manifest.json',
     }),
     {
       publicKeyPem: TEST_PUBLIC_KEY_PEM,
@@ -393,7 +394,7 @@ test('fetchPlatformLiveManifest: mobile 包名校验与超时 AbortController �
     makePlatform({
       key: 'mobile',
       fallbackVersion: '1.0.13',
-      manifestUrl: 'https://scientificexploration.art/hongguotv/mobile/manifest.json',
+      manifestUrl: 'https://www.scientificexploration.art/hongguotv/mobile/manifest.json',
     }),
     {
       publicKeyPem: TEST_PUBLIC_KEY_PEM,
@@ -451,7 +452,7 @@ test('fetchPortalCatalog: 清洗 apps.json 中的恶意下载链接、镜像地�
                   key: 'desktop',
                   label: '电脑版',
                   deviceSupport: 'Windows',
-                  downloadUrl: 'https://user:pass@scientificexploration.art/evil.exe',
+                  downloadUrl: 'https://user:pass@www.scientificexploration.art/evil.exe',
                   mirrorUrl:
                     'https://github.com/clowndest-svg/HongGuoWuGuangGang/releases/download/../../../evil/repo/a.exe',
                   manifestUrl: '/\\evil.com/manifest.json',

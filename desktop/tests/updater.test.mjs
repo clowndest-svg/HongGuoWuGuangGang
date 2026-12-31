@@ -132,12 +132,15 @@ test('非法安装包文件名、空信封与非安全整数数值字段被拒�
   );
 });
 
-test('validateMirrorUrl 严格校验归一化 URL 并拦截路径穿越、反斜杠、查询串、锚点、凭证与非 exe 后缀', () => {
+test('validateMirrorUrl 严格校验归一化 URL 并拦截路径穿越、反斜杠、查询串、锚点、凭证、旧裸域与非 exe 后缀', () => {
   const name = 'hongguotv-desktop-1.0.16-win64.exe';
   const valid = `https://github.com/clowndest-svg/HongGuoWuGuangGang/releases/download/desktop-v1.0.16/${name}`;
+  const validWww = `https://www.scientificexploration.art/hongguotv/desktop/${name}`;
   assert.equal(validateMirrorUrl(valid, name), valid);
+  assert.equal(validateMirrorUrl(validWww, name), validWww);
 
   const badUrls = [
+    `https://scientificexploration.art/hongguotv/desktop/${name}`,
     `https://github.com/clowndest-svg/HongGuoWuGuangGang/releases/download/../../../../evil/repo/releases/download/v1/${name}`,
     `https://github.com/clowndest-svg/HongGuoWuGuangGang/releases/download/%2e%2e/%2e%2e/evil/${name}`,
     `https://github.com/clowndest-svg/HongGuoWuGuangGang/releases/download/v1\\..\\${name}`,
@@ -156,8 +159,8 @@ test('validateMirrorUrl 严格校验归一化 URL 并拦截路径穿越、反斜
 test('发布版本与锁文件一致', () => {
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url)));
   const lock = JSON.parse(fs.readFileSync(new URL('../package-lock.json', import.meta.url)));
-  assert.equal(CURRENT_VERSION_CODE, 10017);
-  assert.equal(CURRENT_VERSION_NAME, '1.0.17');
+  assert.equal(CURRENT_VERSION_CODE, 10019);
+  assert.equal(CURRENT_VERSION_NAME, '1.0.19');
   for (const version of [pkg.version, lock.version, lock.packages[''].version]) assert.equal(version, CURRENT_VERSION_NAME);
 });
 
@@ -272,9 +275,11 @@ test('优先走 GitHub Releases 302 白名单镜像、镜像超时失败回退�
       }
       const location = mode === 'evil-redirect'
         ? `https://evil.example/${name}`
-        : mode === 'downgrade-redirect'
-          ? `http://objects.githubusercontent.com/${name}`
-          : `https://objects.githubusercontent.com/release-asset/${name}`;
+        : mode === 'apex-redirect'
+          ? `https://scientificexploration.art/hongguotv/desktop/${name}`
+          : mode === 'downgrade-redirect'
+            ? `http://objects.githubusercontent.com/${name}`
+            : `https://objects.githubusercontent.com/release-asset/${name}`;
       const res = new EventEmitter();
       Object.assign(res, { statusCode: 302, headers: { location }, destroy() {} });
       queueMicrotask(() => receive(res));
@@ -295,12 +300,17 @@ test('优先走 GitHub Releases 302 白名单镜像、镜像超时失败回退�
   visited.length = 0;
   mode = 'github-timeout-fallback';
   assert.equal(await downloadDesktopInstaller(parsed, dir, () => {}, { electronNet: null }), target);
-  assert.deepEqual(visited, [goodMirror, `https://scientificexploration.art/hongguotv/desktop/${name}`]);
+  assert.deepEqual(visited, [goodMirror, `https://www.scientificexploration.art/hongguotv/desktop/${name}`]);
 
   // 3. 重定向到非白名单域名或 HTTPS->HTTP 降级时直接安全阻断（Fail-Closed）
   fs.unlinkSync(target);
   visited.length = 0;
   mode = 'evil-redirect';
+  await assert.rejects(downloadDesktopInstaller(parsed, dir, () => {}, { electronNet: null }), /白名单/);
+  assert.deepEqual(visited, [goodMirror]);
+
+  visited.length = 0;
+  mode = 'apex-redirect';
   await assert.rejects(downloadDesktopInstaller(parsed, dir, () => {}, { electronNet: null }), /白名单/);
   assert.deepEqual(visited, [goodMirror]);
 
@@ -387,7 +397,7 @@ test('Electron net.request: Chromium net::ERR_* 正确回退国内线路、发�
   const out = await downloadDesktopInstaller(update, dir, () => {}, { electronNet: mockNet });
   assert.equal(out, target);
   assert.deepEqual(fs.readFileSync(target), data);
-  assert.deepEqual(visited, [mirror, `https://scientificexploration.art/hongguotv/desktop/${name}`]);
+  assert.deepEqual(visited, [mirror, `https://www.scientificexploration.art/hongguotv/desktop/${name}`]);
   for (const h of seenHeaders) {
     assert.equal(h['accept-encoding'], 'identity');
   }
@@ -484,7 +494,7 @@ test('Electron net.request: 8s 镜像读超时、跳转共享截止时间、低�
   await downloadDesktopInstaller(update, dir, () => {}, { electronNet: mockNet, mirrorTimeoutMs: 120, primaryTimeoutMs: 2000 });
   const elapsed = Date.now() - t0;
   assert.ok(elapsed < 1500, `镜像读超时应快速回退而非 30s（实测 ${elapsed}ms）`);
-  assert.deepEqual(visited, [mirror, `https://scientificexploration.art/hongguotv/desktop/${name}`]);
+  assert.deepEqual(visited, [mirror, `https://www.scientificexploration.art/hongguotv/desktop/${name}`]);
 
   // 2. 低速龟速镜像（不断发 1 字节刷新空闲定时器）触发低速保护并回退国内主站
   fs.unlinkSync(target);
@@ -498,14 +508,14 @@ test('Electron net.request: 8s 镜像读超时、跳转共享截止时间、低�
     minMirrorBytesPerSec: 64 * 1024,
   });
   assert.ok(Date.now() - t1 < 1500, '低速龟速镜像应及时切换备用线路');
-  assert.deepEqual(visited, [mirror, `https://scientificexploration.art/hongguotv/desktop/${name}`]);
+  assert.deepEqual(visited, [mirror, `https://www.scientificexploration.art/hongguotv/desktop/${name}`]);
 
   // 3. resolve(pt) 与 pipeline() 之间同步报错不触发未捕获异常，并正常回退
   fs.unlinkSync(target);
   visited.length = 0;
   mode = 'early-error-before-pipeline';
   await downloadDesktopInstaller(update, dir, () => {}, { electronNet: mockNet, mirrorTimeoutMs: 500, primaryTimeoutMs: 2000 });
-  assert.deepEqual(visited, [mirror, `https://scientificexploration.art/hongguotv/desktop/${name}`]);
+  assert.deepEqual(visited, [mirror, `https://www.scientificexploration.art/hongguotv/desktop/${name}`]);
 
   // 4. 重定向超过 5 次（即使域名都在白名单内）终止镜像并回退主站
   fs.unlinkSync(target);
@@ -513,7 +523,7 @@ test('Electron net.request: 8s 镜像读超时、跳转共享截止时间、低�
   mode = 'redirect-loop';
   await downloadDesktopInstaller(update, dir, () => {}, { electronNet: mockNet, mirrorTimeoutMs: 1000, primaryTimeoutMs: 2000 });
   assert.equal(visited.filter((u) => u.includes('github')).length, 6);
-  assert.equal(visited[visited.length - 1], `https://scientificexploration.art/hongguotv/desktop/${name}`);
+  assert.equal(visited[visited.length - 1], `https://www.scientificexploration.art/hongguotv/desktop/${name}`);
 
   // 5. 多跳重定向共享总连接截止时间（每跳 55ms，120ms 截止时间在 3 跳内即触发超时回退）
   fs.unlinkSync(target);
@@ -521,7 +531,7 @@ test('Electron net.request: 8s 镜像读超时、跳转共享截止时间、低�
   mode = 'redirect-shared-deadline';
   await downloadDesktopInstaller(update, dir, () => {}, { electronNet: mockNet, mirrorTimeoutMs: 120, primaryTimeoutMs: 2000 });
   assert.ok(visited.filter((u) => u.includes('github')).length <= 3, '多跳重定向应共享连接截止时间');
-  assert.equal(visited[visited.length - 1], `https://scientificexploration.art/hongguotv/desktop/${name}`);
+  assert.equal(visited[visited.length - 1], `https://www.scientificexploration.art/hongguotv/desktop/${name}`);
 });
 
 test('Electron net.request: 无压缩时 Content-Length 不匹配仍立即触发不可重试 IntegrityError，且支持背压 pause/resume', async t => {

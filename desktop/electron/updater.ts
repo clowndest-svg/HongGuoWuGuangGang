@@ -22,14 +22,14 @@ BQIDAQAB
 -----END PUBLIC KEY-----
 `;
 
-export const CURRENT_VERSION_CODE = 10017;
-export const CURRENT_VERSION_NAME = '1.0.17';
+export const CURRENT_VERSION_CODE = 10019;
+export const CURRENT_VERSION_NAME = '1.0.19';
 export const DESKTOP_MANIFEST_URLS = [
-  'https://scientificexploration.art/hongguotv/desktop/manifest.json',
+  'https://www.scientificexploration.art/hongguotv/desktop/manifest.json',
   'http://124.220.54.64/hongguotv/desktop/manifest.json',
 ] as const;
 export const DESKTOP_DOWNLOAD_BASES = [
-  'https://scientificexploration.art/hongguotv/desktop/',
+  'https://www.scientificexploration.art/hongguotv/desktop/',
   'http://124.220.54.64/hongguotv/desktop/',
 ] as const;
 export const DESKTOP_MANIFEST_URL = DESKTOP_MANIFEST_URLS[0];
@@ -43,14 +43,13 @@ const MIN_MIRROR_BYTES_PER_SEC = 64 * 1024;
 const NON_RETRYABLE_FS_CODES = new Set(['ENOSPC', 'EACCES', 'EPERM', 'EROFS']);
 const ALLOWED_MIRROR_PREFIXES = [
   'https://github.com/clowndest-svg/HongGuoWuGuangGang/releases/download/',
-  'https://scientificexploration.art/hongguotv/desktop/',
+  'https://www.scientificexploration.art/hongguotv/desktop/',
 ] as const;
 const ALLOWED_REDIRECT_HOSTS = new Set([
   'github.com',
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
   'github-releases.githubusercontent.com',
-  'scientificexploration.art',
   'www.scientificexploration.art',
   '124.220.54.64',
 ]);

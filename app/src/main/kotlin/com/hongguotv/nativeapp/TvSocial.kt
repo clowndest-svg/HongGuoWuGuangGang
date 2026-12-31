@@ -249,10 +249,10 @@ class TvSocial(
         val body =
             LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(18), dp(12), dp(18), dp(12))
-                background = TvVisual.panel(activity)
+                setPadding(dp(18), dp(14), dp(18), dp(14))
+                background = TvVisual.panel(activity, modal = true)
             }
-        body.addView(label("弹幕设置", 22f))
+        body.addView(label("弹幕设置", 20f).apply { setTypeface(null, Typeface.BOLD) })
         val refreshers = mutableListOf<() -> Unit>()
         fun refreshOptions() {
             refreshers.forEach { it() }
@@ -264,7 +264,7 @@ class TvSocial(
                 refreshOptions()
             }
             refreshers += { row.text = title() }
-            parent.addView(row)
+            parent.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
             return row
         }
         fun <T> cycle(
@@ -376,6 +376,8 @@ class TvSocial(
             if (anchor.isAttachedToWindow) anchor.requestFocus()
         }
         d.show()
+        d.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        d.window?.setDimAmount(0.74f)
         d.window?.setLayout(minOf(dp(440), activity.resources.displayMetrics.widthPixels), -2)
         body.getChildAt(1).requestFocus()
     }
@@ -498,10 +500,10 @@ class TvSocial(
                 add(author)
                 if (rating > 0.0) {
                     val formatted = if (rating % 1.0 == 0.0) "${rating.toInt()}分" else "${"%.1f".format(rating)}分"
-                    add("★ $formatted")
+                    add("评分 $formatted")
                 }
                 if (scoreText.isNotEmpty()) add(scoreText)
-                add("👍 ${row.optLong("likes")}")
+                add("赞 ${row.optLong("likes")}")
                 if (date.isNotEmpty()) add(date)
             }
             metaRow.addView(

@@ -748,10 +748,11 @@ onBeforeUnmount(() => {
   backdrop-filter: blur(6px);
   transition: opacity 0.22s ease, background 0.15s ease, border-color 0.15s ease;
 }
-.floating-lock-btn:hover {
-  background: rgba(251, 114, 153, 0.88);
+.floating-lock-btn:hover,
+.floating-lock-btn.hud-dim:hover {
+  background: rgba(214, 51, 108, 0.92);
   border-color: var(--accent);
-  opacity: 1 !important;
+  opacity: 1;
 }
 .floating-lock-btn.locked {
   border-color: rgba(251, 114, 153, 0.65);
@@ -902,6 +903,7 @@ onBeforeUnmount(() => {
   font-size: 12px;
   color: #e8ecf5;
   margin-left: 6px;
+  font-variant-numeric: tabular-nums;
 }
 .vol-wrap {
   display: flex;

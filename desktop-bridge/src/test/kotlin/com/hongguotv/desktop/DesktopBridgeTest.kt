@@ -335,8 +335,8 @@ class DesktopBridgeTest {
             assertEquals(403, evilOrigin.code)
             evilOrigin.close()
 
-            // 3. TV 投屏携带 Origin + X-Control-Request: 1
-            val consoleUrl = tvMock.url("/0123456789abcdef0123456789abcdef").toString()
+            // 3. TV 投屏携带 Origin + X-Control-Request: 1（使用显式 127.0.0.1 避免本机 hosts 回环反解干扰）
+            val consoleUrl = "http://127.0.0.1:${tvMock.port}/0123456789abcdef0123456789abcdef"
             val castPayload = JSONObject()
                 .put("consoleUrl", consoleUrl)
                 .put("series", Series("777", "量子大秦").toJson())
@@ -353,7 +353,7 @@ class DesktopBridgeTest {
 
             val req1 = tvMock.takeRequest()
             assertEquals("1", req1.getHeader("X-Control-Request"))
-            assertEquals("http://${tvMock.hostName}:${tvMock.port}", req1.getHeader("Origin"))
+            assertEquals("http://127.0.0.1:${tvMock.port}", req1.getHeader("Origin"))
         } finally {
             app.close()
             tvMock.shutdown()

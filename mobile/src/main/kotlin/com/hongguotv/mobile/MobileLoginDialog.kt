@@ -131,10 +131,10 @@ internal object MobileLoginDialog {
         }
         val brandBadge = TextView(activity).apply {
             text = "红果"
-            textSize = 11f
+            textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
-            background = MobileStyle.coralGradientBg(7, activity)
+            background = MobileStyle.coralGradientBg(8, activity)
             setPadding(dp(8), dp(4), dp(8), dp(4))
         }
         val titleCol = LinearLayout(activity).apply {
@@ -151,17 +151,18 @@ internal object MobileLoginDialog {
         })
         titleCol.addView(TextView(activity).apply {
             text = "同步追剧收藏、观看历史与新季上线提醒"
-            textSize = 11.5f
+            textSize = 12f
             setTextColor(MobileStyle.textSecondary)
             setPadding(0, dp(2), 0, 0)
         })
-        val closeBtn = TextView(activity).apply {
-            text = "✕"
-            textSize = 15f
-            gravity = Gravity.CENTER
-            setTextColor(MobileStyle.textSecondary)
-            background = MobileStyle.roundedBg(MobileStyle.bgSurface, 14, activity, MobileStyle.border, 1)
-            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+        val closeBtn = android.widget.FrameLayout(activity).apply {
+            contentDescription = "关闭登录弹窗"
+            background = MobileStyle.ripple(activity, MobileStyle.roundedBg(MobileStyle.bgSurface, 22, activity, MobileStyle.border, 1), 22)
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            addView(ImageView(activity).apply {
+                setImageDrawable(MobileIcons.drawable(activity, MobileIcons.Kind.CLOSE, 18, MobileStyle.textSecondary))
+                layoutParams = android.widget.FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
+            })
             setOnClickListener { dialog?.dismiss() }
         }
         headerRow.addView(brandBadge)

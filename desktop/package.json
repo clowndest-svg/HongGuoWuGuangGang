@@ -1,6 +1,6 @@
 {
   "name": "hongguotv-desktop",
-  "version": "1.0.17",
+  "version": "1.0.19",
   "description": "红果短剧电脑版（Vue 3 + Electron + FFmpeg 8 VVC 影院客户端）",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -9,6 +9,8 @@
     "build": "vite build && tsc -p tsconfig.node.json",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "test:updater": "node --experimental-strip-types tests/updater.test.mjs",
+    "check": "npm run type-check && npm test && npm run build",
+    "audit:ui": "node scripts/audit-ui.mjs",
     "pack:win": "npm run build && electron-builder --win nsis"
   },
   "dependencies": {

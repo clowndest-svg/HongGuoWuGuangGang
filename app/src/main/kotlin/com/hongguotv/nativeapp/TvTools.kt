@@ -389,16 +389,9 @@ class TvTools(private val activity: Activity) {
                 val row = LinearLayout(activity)
                 keys.forEach { key ->
                     val button =
-                        Button(activity).apply {
+                        TvVisual.button(activity, key, primaryAction = false).apply {
                             id = View.generateViewId()
-                            text = key
-                            setTextColor(TvStyle.text)
-                            minHeight = dp(42)
-                            backgroundTintList =
-                                android.content.res.ColorStateList(
-                                    arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
-                                    intArrayOf(TvStyle.raised, TvStyle.surface),
-                                )
+                            minHeight = dp(44)
                             setOnClickListener {
                                 when (key) {
                                     "清空" -> {
@@ -412,7 +405,9 @@ class TvTools(private val activity: Activity) {
                             }
                         }
                     buttons += button
-                    row.addView(button, LinearLayout.LayoutParams(0, -2, 1f))
+                    row.addView(button, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                        setMargins(dp(3), dp(3), dp(3), dp(3))
+                    })
                 }
                 content.addView(row)
             }

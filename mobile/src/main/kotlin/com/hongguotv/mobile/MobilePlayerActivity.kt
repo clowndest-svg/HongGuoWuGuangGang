@@ -602,8 +602,8 @@ class MobilePlayerActivity : Activity() {
             )
         }
         val backBtn = FrameLayout(this).apply {
-            background = MobileStyle.roundedBg(0x5512151E, 18, this@MobilePlayerActivity, 0x26FFFFFF)
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(10) }
+            background = MobileStyle.roundedBg(MobileStyle.overlayPillFill, 22, this@MobilePlayerActivity, MobileStyle.overlayPillStroke)
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(10) }
             setOnClickListener { finish() }
         }
         backBtn.addView(ImageView(this).apply {
@@ -628,8 +628,8 @@ class MobilePlayerActivity : Activity() {
         }
         qualityBadge = TextView(this).apply {
             text = "正在协商高画质播放流…"
-            textSize = 11f
-            setTextColor(0xCCFFD2C7.toInt())
+            textSize = 12f
+            setTextColor(0xE6FFD0DE.toInt())
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(
@@ -703,7 +703,7 @@ class MobilePlayerActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
-            background = MobileStyle.roundedBg(0xB8181B26.toInt(), 16, this@MobilePlayerActivity, 0x80FF4B3E.toInt())
+            background = MobileStyle.roundedBg(0xB8181B26.toInt(), 16, this@MobilePlayerActivity, MobileStyle.overlayAccentBorder)
             setPadding(dp(10), dp(5), dp(12), dp(5))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -769,7 +769,8 @@ class MobilePlayerActivity : Activity() {
         }
         timeLabel = TextView(this).apply {
             text = "00:00 / 00:00"
-            textSize = 11.5f
+            textSize = 12f
+            fontFeatureSettings = "tnum"
             setTextColor(0xDDE8ECF5.toInt())
         }
         seekRow.addView(seekBar)
@@ -1233,8 +1234,8 @@ class MobilePlayerActivity : Activity() {
     private fun iconTopPill(kind: MobileIcons.Kind, last: Boolean = false, onClick: () -> Unit): FrameLayout {
         val dp = { v: Int -> MobileStyle.dp(this, v) }
         return FrameLayout(this).apply {
-            background = MobileStyle.roundedBg(0x5512151E, 17, this@MobilePlayerActivity, 0x26FFFFFF)
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+            background = MobileStyle.roundedBg(MobileStyle.overlayPillFill, 22, this@MobilePlayerActivity, MobileStyle.overlayPillStroke)
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
                 if (!last) marginEnd = dp(6)
             }
             setOnClickListener { onClick() }
@@ -1257,12 +1258,12 @@ class MobilePlayerActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = dp(14) }
+            ).apply { bottomMargin = dp(12) }
             setOnClickListener { onClick() }
         }
         val circle = FrameLayout(this).apply {
-            background = MobileStyle.roundedBg(0x6612151E, 20, this@MobilePlayerActivity, 0x26FFFFFF)
-            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
+            background = MobileStyle.roundedBg(MobileStyle.overlayPillFill, 22, this@MobilePlayerActivity, MobileStyle.overlayPillStroke)
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
         }
         val iv = ImageView(this).apply {
             setImageDrawable(MobileIcons.drawable(this@MobilePlayerActivity, iconKind, 20, Color.WHITE))
@@ -1272,13 +1273,13 @@ class MobilePlayerActivity : Activity() {
         wrap.addView(circle)
         val tv = TextView(this).apply {
             text = label
-            textSize = 10.5f
-            setTextColor(0xE6FFFFFF.toInt())
+            textSize = 12f
+            setTextColor(0xF0FFFFFF.toInt())
             setShadowLayer(4f, 0f, 1f, 0xCC000000.toInt())
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(3) }
+            ).apply { topMargin = dp(4) }
         }
         wrap.addView(tv)
         return Triple(wrap, iv, tv)
@@ -1291,8 +1292,9 @@ class MobilePlayerActivity : Activity() {
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            background = MobileStyle.roundedBg(0x591B202C, 16, this@MobilePlayerActivity, 0x26FFFFFF)
-            setPadding(dp(8), dp(7), dp(8), dp(7))
+            background = MobileStyle.roundedBg(MobileStyle.overlayPillFill, 18, this@MobilePlayerActivity, MobileStyle.overlayPillStroke)
+            minimumHeight = dp(40)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -2346,8 +2348,8 @@ class MobilePlayerActivity : Activity() {
                                                 }
                                                 val likes = c.optInt("likes", 0)
                                                 val meta = listOfNotNull(
-                                                    score.takeIf { it.isNotBlank() }?.let { "★ $it" },
-                                                    likes.takeIf { it > 0 }?.let { "👍 $it" },
+                                                    score.takeIf { it.isNotBlank() }?.let { "评分 $it" },
+                                                    likes.takeIf { it > 0 }?.let { "赞 $it" },
                                                 ).joinToString(" · ")
                                                 val text = CommentEmojiText.replaceBracketEmojis(c.optString("content"))
                                                 add(if (meta.isNotEmpty()) "【$author】($meta)\n$text" else "【$author】\n$text")
@@ -2360,7 +2362,7 @@ class MobilePlayerActivity : Activity() {
                                                 val c = arr.optJSONObject(i) ?: continue
                                                 val author = c.optString("author").ifBlank { "观众" }
                                                 val likes = c.optInt("likes", 0)
-                                                val likeTag = if (likes > 0) "（👍 $likes）" else ""
+                                                val likeTag = if (likes > 0) "（赞 $likes）" else ""
                                                 val text = CommentEmojiText.replaceBracketEmojis(c.optString("content"))
                                                 add("【$author】$likeTag\n$text")
                                             }
@@ -2429,7 +2431,7 @@ class MobilePlayerActivity : Activity() {
             if (locked) 0xB8142620.toInt() else 0xB8181B26.toInt(),
             16,
             this,
-            if (locked) 0x8034D399.toInt() else 0x80FF4B3E.toInt(),
+            if (locked) MobileStyle.overlaySuccessBorder else MobileStyle.overlayAccentBorder,
         )
     }
 

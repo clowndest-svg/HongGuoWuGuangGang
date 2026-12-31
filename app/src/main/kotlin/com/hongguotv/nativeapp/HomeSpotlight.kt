@@ -15,6 +15,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.graphics.ColorUtils
 import com.hongguotv.core.Series
 
 /**
@@ -469,20 +470,37 @@ internal class HomeSpotlight(
             val stateTag = if (focused) 2 else if (selected) 1 else 0
             if (cardVisualStates[idx] != stateTag) {
                 cardVisualStates[idx] = stateTag
+                val accentBase = TvStyle.onDarkAccent
+                val focusStart = ColorUtils.setAlphaComponent(
+                    ColorUtils.blendARGB(Color.rgb(24, 28, 42), accentBase, 0.42f),
+                    232,
+                )
+                val focusEnd = ColorUtils.setAlphaComponent(
+                    ColorUtils.blendARGB(Color.rgb(18, 22, 34), accentBase, 0.22f),
+                    212,
+                )
+                val selectedStart = ColorUtils.setAlphaComponent(
+                    ColorUtils.blendARGB(Color.rgb(22, 26, 38), accentBase, 0.28f),
+                    208,
+                )
+                val selectedEnd = ColorUtils.setAlphaComponent(
+                    ColorUtils.blendARGB(Color.rgb(16, 20, 32), accentBase, 0.14f),
+                    184,
+                )
                 card.background = when (stateTag) {
                     2 -> TvStyle.gradientShape(
                         context,
-                        Color.argb(230, 118, 66, 108),
-                        Color.argb(205, 58, 42, 74),
+                        focusStart,
+                        focusEnd,
                         border = Color.WHITE,
                         radius = 10,
                         borderWidthDp = 2,
                     )
                     1 -> TvStyle.gradientShape(
                         context,
-                        Color.argb(205, 84, 52, 82),
-                        Color.argb(175, 38, 32, 52),
-                        border = TvStyle.onDarkAccent,
+                        selectedStart,
+                        selectedEnd,
+                        border = accentBase,
                         radius = 10,
                         borderWidthDp = 1,
                     )
@@ -496,8 +514,8 @@ internal class HomeSpotlight(
                 }
                 cardTitles[idx].setTextColor(if (focused || selected) Color.WHITE else Color.argb(225, 232, 236, 245))
                 cardSubtitles[idx].setTextColor(
-                    if (focused) Color.argb(245, 255, 214, 226)
-                    else Color.argb(185, 178, 187, 208),
+                    if (focused) ColorUtils.blendARGB(Color.WHITE, accentBase, 0.2f)
+                    else Color.argb(195, 184, 194, 214),
                 )
                 cardIndicators[idx].visibility = if (selected) VISIBLE else INVISIBLE
             }

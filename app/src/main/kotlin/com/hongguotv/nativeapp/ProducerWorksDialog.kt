@@ -65,7 +65,8 @@ internal class ProducerWorksDialog(
         }
         more.setOnClickListener { loadPage() }
         dialog.show()
-        dialog.window?.setBackgroundDrawable(TvVisual.panel(activity, modal = true))
+        dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+        dialog.window?.setDimAmount(0.74f)
         dialog.window?.setLayout(minOf(dp(640), (activity.resources.displayMetrics.widthPixels * .9f).toInt()),
             (activity.resources.displayMetrics.heightPixels * .85f).toInt())
         render(listOf(current))
@@ -95,7 +96,11 @@ internal class ProducerWorksDialog(
                 background = TvStyle.card(activity, false)
                 contentDescription = series.title
             }
-            val poster = ImageView(activity).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+            val poster = ImageView(activity).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = TvStyle.shape(activity, TvStyle.surface, radius = 8)
+                clipToOutline = true
+            }
             card.addView(poster, LinearLayout.LayoutParams(dp(63), dp(84)))
             card.addView(label(series.title + "\n" + series.badge).apply { maxLines = 3 }, LinearLayout.LayoutParams(0, -2, 1f))
             loadCover(poster, series.cover)

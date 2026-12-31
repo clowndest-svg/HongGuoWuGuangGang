@@ -124,8 +124,13 @@ async function copySha(key: PlatformKey, sha?: string) {
 <template>
   <div class="detail-wrap">
     <div class="breadcrumb">
-      <button type="button" class="btn" @click="emit('back')">‹ 返回列表</button>
-      <button type="button" class="btn btn-reward" @click="emit('openReward')">☕ 友情打赏</button>
+      <button type="button" class="btn back-btn" @click="emit('back')">
+        <svg class="icon-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m15 6-6 6 6 6" />
+        </svg>
+        <span>返回应用列表</span>
+      </button>
+      <span class="breadcrumb-meta tabular-nums">已同步 {{ app.platforms.length }} 端官方签名版本</span>
     </div>
 
     <section class="app-banner">
@@ -147,16 +152,21 @@ async function copySha(key: PlatformKey, sha?: string) {
       </div>
 
       <div class="dl-grid">
-        <div v-for="plat in app.platforms" :key="plat.key" class="dl-card">
+        <div
+          v-for="plat in app.platforms"
+          :key="plat.key"
+          class="dl-card"
+          :class="{ 'dl-card-featured': plat.key === 'desktop' }"
+        >
           <div class="dl-card-head">
             <div>
               <h3>{{ plat.label }}</h3>
               <p class="device-tip">{{ plat.deviceSupport }}</p>
             </div>
-            <span class="ver-chip">v{{ manifestFor(plat)?.versionName ?? plat.fallbackVersion }}</span>
+            <span class="ver-chip tabular-nums">v{{ manifestFor(plat)?.versionName ?? plat.fallbackVersion }}</span>
           </div>
 
-          <div class="meta-row">
+          <div class="meta-row tabular-nums">
             <span>大小：<strong>{{ formatBytes(manifestFor(plat)?.sizeBytes, plat.fallbackSizeText) }}</strong></span>
             <button
               v-if="manifestFor(plat)?.sha256"
@@ -173,7 +183,7 @@ async function copySha(key: PlatformKey, sha?: string) {
                 copiedShaKey === plat.key
                   ? copyFeedbackStatus === 'success'
                     ? '✓ 已复制 SHA-256'
-                    : '复制失败，请手动选中下方校验码'
+                    : '复制失败，请手动选中校验码'
                   : '复制校验码'
               }}
             </button>
@@ -193,17 +203,23 @@ async function copySha(key: PlatformKey, sha?: string) {
           <div class="dl-actions">
             <a
               v-if="isValidDownloadUrl(plat.downloadUrl)"
-              class="btn btn-primary dl-btn"
+              class="btn dl-btn"
+              :class="plat.key === 'desktop' ? 'btn-primary' : 'btn-accent-soft'"
               :href="plat.downloadUrl"
               download
               @click="handlePrimaryDownload(plat)"
             >
-              {{ mirrorUrlFor(plat) ? '免费下载最新版（国内直连）' : '免费下载最新版' }}
+              <svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 4v11m0 0-4-4m4 4 4-4" />
+                <path d="M4 19h16" />
+              </svg>
+              <span>{{ mirrorUrlFor(plat) ? '免费下载最新版（国内直连）' : '免费下载最新版' }}</span>
             </a>
             <button
               v-else
               type="button"
-              class="btn btn-primary dl-btn dl-btn-disabled"
+              class="btn dl-btn dl-btn-disabled"
+              :class="plat.key === 'desktop' ? 'btn-primary' : 'btn-accent-soft'"
               disabled
               aria-disabled="true"
             >
@@ -217,10 +233,17 @@ async function copySha(key: PlatformKey, sha?: string) {
               rel="noopener noreferrer"
               @click="handleMirrorDownload(plat)"
             >
-              ⚡ {{ plat.mirrorLabel ?? 'GitHub 极速下载（有外网推荐）' }}
+              <svg class="icon-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="13,2 4,14 11,14 10,22 20,10 13,10" />
+              </svg>
+              <span>{{ plat.mirrorLabel ?? 'GitHub 极速下载（有外网推荐）' }}</span>
             </a>
-            <p v-if="mirrorUrlFor(plat)" class="mirror-hint">
-              国内用户推荐上方直连（免翻墙保底）；若有外网环境强烈建议点 GitHub 极速下载（约 10~20 秒下完）。客户端内更新会自动优选 GitHub 并在 8 秒内无缝回退。
+            <p class="mirror-hint">
+              {{
+                mirrorUrlFor(plat)
+                  ? '国内用户推荐上方直连（免翻墙保底）；有外网环境推荐 GitHub 极速下载。'
+                  : '官方 HTTPS 直连下载，应用内置 RSA-2048 签名联网检测更新。'
+              }}
             </p>
           </div>
         </div>
@@ -261,33 +284,38 @@ async function copySha(key: PlatformKey, sha?: string) {
 
 <style scoped>
 .detail-wrap {
-  padding: 16px 0 8px;
+  padding: 20px 0 8px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 20px;
 }
 .breadcrumb {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.breadcrumb-meta {
+  font-size: 12px;
+  color: var(--text-muted);
 }
 .app-banner {
   background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 18px;
+  border-radius: var(--radius-lg);
+  padding: 20px;
   display: flex;
   gap: 16px;
   align-items: flex-start;
 }
 .detail-icon {
-  width: 68px;
-  height: 68px;
-  border-radius: 16px;
+  width: 64px;
+  height: 64px;
+  border-radius: var(--radius-lg);
   object-fit: cover;
   flex-shrink: 0;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
 }
 .banner-info {
   flex: 1;
@@ -300,14 +328,14 @@ async function copySha(key: PlatformKey, sha?: string) {
   flex-wrap: wrap;
 }
 .banner-title-row h1 {
-  font-size: clamp(19px, 3vw, 23px);
+  font-size: clamp(20px, 3vw, 24px);
   font-weight: 800;
   overflow-wrap: anywhere;
 }
 .banner-sub {
   margin-top: 4px;
-  font-size: 13px;
-  color: #cbd5e1;
+  font-size: 14px;
+  color: var(--text);
 }
 .banner-desc {
   margin-top: 8px;
@@ -323,29 +351,32 @@ async function copySha(key: PlatformKey, sha?: string) {
 }
 .section-note {
   display: block;
-  margin-top: 3px;
-  font-size: 12.5px;
+  margin-top: 4px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 .dl-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
-  gap: 12px;
+  gap: 16px;
 }
 .dl-card {
   background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 15px;
+  border-radius: var(--radius-lg);
+  padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+}
+.dl-card-featured {
+  border-color: var(--border-accent);
 }
 .dl-card-head {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 10px;
+  gap: 12px;
 }
 .dl-card-head > div {
   flex: 1;
@@ -356,7 +387,7 @@ async function copySha(key: PlatformKey, sha?: string) {
   font-weight: 700;
 }
 .device-tip {
-  margin-top: 3px;
+  margin-top: 4px;
   font-size: 12px;
   color: var(--text-secondary);
   overflow-wrap: anywhere;
@@ -364,11 +395,11 @@ async function copySha(key: PlatformKey, sha?: string) {
 .ver-chip {
   flex-shrink: 0;
   white-space: nowrap;
-  padding: 3px 9px;
+  padding: 2px 10px;
   border-radius: 999px;
   background: var(--success-soft);
-  color: #6ee7b7;
-  border: 1px solid rgba(52, 211, 153, 0.35);
+  color: var(--success-ink);
+  border: 1px solid var(--success-border);
   font-size: 12px;
   font-weight: 700;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -378,37 +409,37 @@ async function copySha(key: PlatformKey, sha?: string) {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text-secondary);
 }
 .copy-btn {
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.05);
-  color: #cbd5e1;
-  font-size: 11.5px;
-  border-radius: 6px;
-  padding: 3px 8px;
-  transition: all 0.16s ease;
+  background: var(--bg-surface);
+  color: var(--text);
+  font-size: 12px;
+  border-radius: var(--radius-sm);
+  padding: 4px 8px;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 .copy-btn-ok {
-  border-color: rgba(52, 211, 153, 0.45);
+  border-color: var(--success-border);
   background: var(--success-soft);
-  color: #6ee7b7;
+  color: var(--success-ink);
 }
 .copy-btn-err {
   border-color: var(--border-accent);
   background: var(--accent-soft);
-  color: #ff9e9f;
+  color: var(--accent-ink);
 }
 .sha-preview {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.03);
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
   border: 1px solid var(--border);
-  font-size: 11px;
+  font-size: 12px;
 }
 .sha-label {
   flex-shrink: 0;
@@ -454,24 +485,25 @@ async function copySha(key: PlatformKey, sha?: string) {
   box-shadow: none;
 }
 .btn-mirror {
-  background: rgba(52, 211, 153, 0.14);
-  border: 1px solid rgba(52, 211, 153, 0.38);
-  color: #6ee7b7;
+  background: var(--success-soft);
+  border: 1px solid var(--success-border);
+  color: var(--success-ink);
   font-weight: 600;
 }
 .btn-mirror:hover {
   background: rgba(52, 211, 153, 0.24);
+  border-color: var(--success);
 }
 .mirror-hint {
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.45;
   color: var(--text-muted);
 }
 .guide-panel {
   background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 16px;
+  border-radius: var(--radius-lg);
+  padding: 16px 20px;
 }
 .guide-tabs {
   display: flex;
@@ -486,21 +518,21 @@ async function copySha(key: PlatformKey, sha?: string) {
 }
 .guide-tab {
   flex-shrink: 0;
-  padding: 7px 14px;
-  border-radius: 8px;
+  padding: 8px 16px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--border);
-  background: var(--bg-elev);
+  background: var(--bg-surface);
   color: var(--text-secondary);
   font-size: 13px;
 }
 .guide-tab.active {
   background: var(--accent-soft);
   border-color: var(--border-accent);
-  color: #ff9e9f;
+  color: var(--accent-ink);
   font-weight: 600;
 }
 .guide-cols {
-  margin-top: 14px;
+  margin-top: 16px;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
   gap: 16px;
@@ -519,28 +551,29 @@ async function copySha(key: PlatformKey, sha?: string) {
   color: var(--text-secondary);
 }
 .guide-list li {
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--bg-surface);
   border: 1px solid var(--border);
-  border-radius: 9px;
-  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
 }
 
 @media (max-width: 640px) {
   .app-banner {
-    padding: 14px;
+    flex-direction: column;
+    padding: 16px;
     gap: 12px;
   }
   .detail-icon {
-    width: 52px;
-    height: 52px;
-    border-radius: 12px;
+    width: 56px;
+    height: 56px;
+    border-radius: var(--radius-lg);
   }
   .dl-grid,
   .guide-cols {
     grid-template-columns: 1fr;
   }
   .guide-panel {
-    padding: 14px;
+    padding: 16px;
   }
 }
 </style>

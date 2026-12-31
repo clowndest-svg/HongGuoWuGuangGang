@@ -30,6 +30,9 @@ CANONICAL_MIRROR_PREFIX = (
     f"https://github.com/{CANONICAL_GITHUB_REPO}/releases/download/"
 )
 STALE_GITHUB_REPO = "N3urda/hongguoTV"
+CANONICAL_SELF_HOSTED_HOST = "www.scientificexploration.art"
+STALE_APEX_HOST = "scientificexploration.art"
+STALE_APEX_ORIGIN = f"https://{STALE_APEX_HOST}"
 
 SEMVER_RE = re.compile(r"^(0|[1-9]\d{0,4})\.(0|[1-9]\d?)\.(0|[1-9]\d?)$")
 RSA_ENCRYPTION_OID_DER = bytes.fromhex("06092a864886f70d010101")
@@ -635,6 +638,72 @@ class CanonicalRepoAndOtaSecurityContractTest(unittest.TestCase):
             violations,
             f"Stale repository {STALE_GITHUB_REPO!r} still referenced in active configs: {violations}",
         )
+
+    def test_canonical_www_self_hosted_domain_across_all_ends_scripts_and_docs(
+        self,
+    ) -> None:
+        app_updates = read_utf8("core/src/main/kotlin/com/hongguotv/core/AppUpdates.kt")
+        self.assertRegex(
+            app_updates,
+            rf'(?m)^\s*const\s+val\s+DEFAULT_PRIMARY_HOST\s*=\s*"{re.escape(CANONICAL_SELF_HOSTED_HOST)}"\s*$',
+            "AppUpdates.kt DEFAULT_PRIMARY_HOST must use www.scientificexploration.art",
+        )
+
+        updater_ts = read_utf8("desktop/electron/updater.ts")
+        self.assertIn(
+            f"'https://{CANONICAL_SELF_HOSTED_HOST}/hongguotv/desktop/manifest.json'",
+            updater_ts,
+        )
+        self.assertIn(
+            f"'https://{CANONICAL_SELF_HOSTED_HOST}/hongguotv/desktop/'",
+            updater_ts,
+        )
+        self.assertNotIn(
+            f"'{STALE_APEX_HOST}'",
+            updater_ts,
+            "desktop/electron/updater.ts must not trust bare apex host",
+        )
+        self.assertNotIn(
+            STALE_APEX_ORIGIN,
+            updater_ts,
+            "desktop/electron/updater.ts must not reference bare apex origin",
+        )
+
+        portal_html = read_utf8("portal/index.html")
+        self.assertIn(f"https://{CANONICAL_SELF_HOSTED_HOST}/apps/", portal_html)
+        self.assertNotIn(
+            STALE_APEX_ORIGIN,
+            portal_html,
+            "portal/index.html CSP/OG metadata must not reference bare apex origin",
+        )
+
+        manifest_ts = read_utf8("portal/src/api/manifest.ts")
+        self.assertIn(f"'{CANONICAL_SELF_HOSTED_HOST}'", manifest_ts)
+        self.assertNotIn(
+            f"'{STALE_APEX_HOST}'",
+            manifest_ts,
+            "portal/src/api/manifest.ts OFFICIAL_HOSTS must not include bare apex host",
+        )
+
+        for doc_path in ("README.md", "小米电视安装与使用说明.md"):
+            text = read_utf8(doc_path)
+            self.assertIn(f"https://{CANONICAL_SELF_HOSTED_HOST}/apps/", text)
+            self.assertNotIn(
+                STALE_APEX_ORIGIN,
+                text,
+                f"{doc_path} must not reference bare apex origin {STALE_APEX_ORIGIN}",
+            )
+
+        for script_rel in ("tools/publish-portal.ps1", "tools/upload-reward-qr.ps1"):
+            script_path = ROOT / script_rel
+            if script_path.is_file():
+                script_text = script_path.read_text(encoding="utf-8")
+                self.assertIn(f"'{CANONICAL_SELF_HOSTED_HOST}'", script_text)
+                self.assertNotIn(
+                    f"'{STALE_APEX_HOST}'",
+                    script_text,
+                    f"{script_rel} default $Domain must use {CANONICAL_SELF_HOSTED_HOST}",
+                )
 
     def test_rsa2048_public_key_pem_exact_equality_between_desktop_and_portal(
         self,

@@ -8,7 +8,6 @@ import type {
 
 const OFFICIAL_HOSTS = new Set([
   '124.220.54.64',
-  'scientificexploration.art',
   'www.scientificexploration.art',
 ]);
 

@@ -136,7 +136,7 @@ defineExpose({ hidePreview });
 }
 .progress-fill {
   height: 100%;
-  background: linear-gradient(90deg, #fb7299 0%, #00aeec 100%);
+  background: linear-gradient(90deg, var(--accent) 0%, var(--bili-blue) 100%);
   border-radius: 999px;
 }
 </style>

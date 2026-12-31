@@ -91,23 +91,24 @@ class SelfHostedOtaSecurityTest {
         SelfHostedUpdateSource({ keys.public }).use { tv ->
             assertEquals(
                 listOf(
-                    "https://scientificexploration.art/hongguotv/",
+                    "https://www.scientificexploration.art/hongguotv/",
                     "http://124.220.54.64/hongguotv/",
                 ),
                 tv.originUrls,
             )
-            assertTrue(tv.isAllowedUrl("https://scientificexploration.art/hongguotv/manifest.json".toHttpUrl()))
+            assertTrue(tv.isAllowedUrl("https://www.scientificexploration.art/hongguotv/manifest.json".toHttpUrl()))
             assertTrue(tv.isAllowedUrl("http://124.220.54.64/hongguotv/manifest.json".toHttpUrl()))
-            assertTrue(tv.isAllowedUrl("https://scientificexploration.art/hongguotv/$tvApkName".toHttpUrl()))
+            assertTrue(tv.isAllowedUrl("https://www.scientificexploration.art/hongguotv/$tvApkName".toHttpUrl()))
             assertTrue(tv.isAllowedUrl("http://124.220.54.64/hongguotv/$tvApkName".toHttpUrl()))
 
-            // Reject scheme downgrade, port mismatch, query params, foreign hosts, and non-matching APK names.
-            assertFalse(tv.isAllowedUrl("http://scientificexploration.art/hongguotv/manifest.json".toHttpUrl()))
-            assertFalse(tv.isAllowedUrl("https://scientificexploration.art:8443/hongguotv/manifest.json".toHttpUrl()))
+            // Reject apex host, scheme downgrade, port mismatch, query params, foreign hosts, and non-matching APK names.
+            assertFalse(tv.isAllowedUrl("https://scientificexploration.art/hongguotv/manifest.json".toHttpUrl()))
+            assertFalse(tv.isAllowedUrl("http://www.scientificexploration.art/hongguotv/manifest.json".toHttpUrl()))
+            assertFalse(tv.isAllowedUrl("https://www.scientificexploration.art:8443/hongguotv/manifest.json".toHttpUrl()))
             assertFalse(tv.isAllowedUrl("https://124.220.54.64/hongguotv/manifest.json".toHttpUrl()))
             assertFalse(tv.isAllowedUrl("http://124.220.54.64:8080/hongguotv/manifest.json".toHttpUrl()))
-            assertFalse(tv.isAllowedUrl("https://scientificexploration.art/hongguotv/manifest.json?foo=bar".toHttpUrl()))
-            assertFalse(tv.isAllowedUrl("https://scientificexploration.art/hongguotv/evil.apk".toHttpUrl()))
+            assertFalse(tv.isAllowedUrl("https://www.scientificexploration.art/hongguotv/manifest.json?foo=bar".toHttpUrl()))
+            assertFalse(tv.isAllowedUrl("https://www.scientificexploration.art/hongguotv/evil.apk".toHttpUrl()))
             assertFalse(tv.isAllowedUrl("https://attacker.example/hongguotv/manifest.json".toHttpUrl()))
         }
 
@@ -118,13 +119,14 @@ class SelfHostedOtaSecurityTest {
         ).use { mobile ->
             assertEquals(
                 listOf(
-                    "https://scientificexploration.art/hongguotv/mobile/",
+                    "https://www.scientificexploration.art/hongguotv/mobile/",
                     "http://124.220.54.64/hongguotv/mobile/",
                 ),
                 mobile.originUrls,
             )
-            assertTrue(mobile.isAllowedUrl("https://scientificexploration.art/hongguotv/mobile/$mobileApkName".toHttpUrl()))
-            assertFalse(mobile.isAllowedUrl("https://scientificexploration.art/hongguotv/mobile/$tvApkName".toHttpUrl()))
+            assertTrue(mobile.isAllowedUrl("https://www.scientificexploration.art/hongguotv/mobile/$mobileApkName".toHttpUrl()))
+            assertFalse(mobile.isAllowedUrl("https://scientificexploration.art/hongguotv/mobile/$mobileApkName".toHttpUrl()))
+            assertFalse(mobile.isAllowedUrl("https://www.scientificexploration.art/hongguotv/mobile/$tvApkName".toHttpUrl()))
         }
     }
 
@@ -136,8 +138,8 @@ class SelfHostedOtaSecurityTest {
             val url = chain.request().url.toString()
             seenUrls += url
             val body = when (url) {
-                "https://scientificexploration.art/hongguotv/manifest.json" -> signedEnvelope().toString().toByteArray()
-                "https://scientificexploration.art/hongguotv/$tvApkName" -> apkBytes
+                "https://www.scientificexploration.art/hongguotv/manifest.json" -> signedEnvelope().toString().toByteArray()
+                "https://www.scientificexploration.art/hongguotv/$tvApkName" -> apkBytes
                 else -> throw IOException("Unexpected request: $url")
             }
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
@@ -162,8 +164,8 @@ class SelfHostedOtaSecurityTest {
         assertEquals(0, fallbackCalls.get())
         assertEquals(
             listOf(
-                "https://scientificexploration.art/hongguotv/manifest.json",
-                "https://scientificexploration.art/hongguotv/$tvApkName",
+                "https://www.scientificexploration.art/hongguotv/manifest.json",
+                "https://www.scientificexploration.art/hongguotv/$tvApkName",
             ),
             seenUrls,
         )
@@ -177,7 +179,7 @@ class SelfHostedOtaSecurityTest {
             val url = chain.request().url.toString()
             seenUrls += url
             when (url) {
-                "https://scientificexploration.art/hongguotv/manifest.json" ->
+                "https://www.scientificexploration.art/hongguotv/manifest.json" ->
                     throw IOException("simulated TLS timeout")
                 "http://124.220.54.64/hongguotv/manifest.json" ->
                     Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
@@ -207,7 +209,7 @@ class SelfHostedOtaSecurityTest {
         assertEquals(0, fallbackCalls.get())
         assertEquals(
             listOf(
-                "https://scientificexploration.art/hongguotv/manifest.json",
+                "https://www.scientificexploration.art/hongguotv/manifest.json",
                 "http://124.220.54.64/hongguotv/manifest.json",
                 "http://124.220.54.64/hongguotv/$tvApkName",
             ),
@@ -232,7 +234,7 @@ class SelfHostedOtaSecurityTest {
             val client = OkHttpClient.Builder().addInterceptor { chain ->
                 val url = chain.request().url.toString()
                 seenUrls += url
-                val body = if (url.startsWith("https://scientificexploration.art/")) {
+                val body = if (url.startsWith("https://www.scientificexploration.art/")) {
                     rawManifest
                 } else {
                     signedEnvelope().toString()
@@ -255,7 +257,7 @@ class SelfHostedOtaSecurityTest {
             assertEquals("case=$label must never touch unsigned fallback", 0, fallbackCalls.get())
             assertEquals(
                 "case=$label must stop after verification error without trying secondary origin",
-                listOf("https://scientificexploration.art/hongguotv/manifest.json"),
+                listOf("https://www.scientificexploration.art/hongguotv/manifest.json"),
                 seenUrls,
             )
         }
@@ -283,7 +285,7 @@ class SelfHostedOtaSecurityTest {
         assertEquals(0, fallbackCalls.get())
         assertEquals(
             listOf(
-                "https://scientificexploration.art/hongguotv/manifest.json",
+                "https://www.scientificexploration.art/hongguotv/manifest.json",
                 "http://124.220.54.64/hongguotv/manifest.json",
             ),
             seenUrls,
@@ -303,7 +305,7 @@ class SelfHostedOtaSecurityTest {
             server.enqueue(MockResponse().setBody(signedEnvelope().toString()))
             SelfHostedUpdateSource(
                 { keys.public },
-                host = server.hostName,
+                host = "127.0.0.1",
                 port = server.port,
                 clock = { 100L },
                 client = clientWithCookies,
@@ -319,10 +321,10 @@ class SelfHostedOtaSecurityTest {
                 started.countDown()
                 chain.proceed(chain.request())
             }.build()
-            server.enqueue(MockResponse().setHeadersDelay(5, TimeUnit.SECONDS).setBody(signedEnvelope().toString()))
+            server.enqueue(MockResponse().setHeadersDelay(2, TimeUnit.SECONDS).setBody(signedEnvelope().toString()))
             SelfHostedUpdateSource(
                 { keys.public },
-                host = server.hostName,
+                host = "127.0.0.1",
                 port = server.port,
                 clock = { 100L },
                 client = trackingClient,
@@ -359,7 +361,7 @@ class SelfHostedOtaSecurityTest {
             server.enqueue(MockResponse().setBody(apkBytes.decodeToString()))
             SelfHostedUpdateSource(
                 { keys.public },
-                host = server.hostName,
+                host = "127.0.0.1",
                 port = server.port,
                 basePath = "/hongguotv/mobile",
                 clock = { 100L },

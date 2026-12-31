@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.*
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.StateListDrawable
 import android.text.InputType
@@ -12,10 +13,13 @@ import android.text.TextPaint
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ListAdapter
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.WrapperListAdapter
 
 /** Shared visual language for browsing pages, modal panels and playback controls. */
 internal object TvVisual {
@@ -100,6 +104,29 @@ internal object TvVisual {
         }
     }
 
+    private fun applyDialogListTextColor(view: View, color: Int) {
+        if (view is TextView) {
+            view.setTextColor(color)
+        } else if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                applyDialogListTextColor(view.getChildAt(i), color)
+            }
+        }
+    }
+
+    private class ThemedDialogListAdapter(
+        private val delegate: ListAdapter,
+        private val itemTextColor: Int,
+    ) : ListAdapter by delegate, WrapperListAdapter {
+        override fun getWrappedAdapter(): ListAdapter = delegate
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val view = delegate.getView(position, convertView, parent)
+            applyDialogListTextColor(view, itemTextColor)
+            return view
+        }
+    }
+
     fun styleAlertDialog(dialog: AlertDialog) {
         val context = dialog.context
         val d = context.resources.displayMetrics.density
@@ -113,6 +140,26 @@ internal object TvVisual {
             setTextColor(TvStyle.text)
             textSize = 18f
             typeface = Typeface.DEFAULT_BOLD
+        }
+        // 统一为列表弹窗注入当前主题文字色与分割线，防止纯净白/暖米色等浅色主题出现白底白字。
+        dialog.listView?.let { listView ->
+            listView.cacheColorHint = Color.TRANSPARENT
+            listView.divider = ColorDrawable(TvStyle.outline)
+            listView.dividerHeight = (1 * d).toInt().coerceAtLeast(1)
+            val original = listView.adapter
+            if (original != null) {
+                val base = if (original is ThemedDialogListAdapter) original.getWrappedAdapter() else original
+                val checked = listView.checkedItemPositions?.clone()
+                listView.adapter = ThemedDialogListAdapter(base, TvStyle.text)
+                if (checked != null) {
+                    for (i in 0 until checked.size()) {
+                        if (checked.valueAt(i)) listView.setItemChecked(checked.keyAt(i), true)
+                    }
+                }
+            }
+            for (i in 0 until listView.childCount) {
+                applyDialogListTextColor(listView.getChildAt(i), TvStyle.text)
+            }
         }
         for (which in listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL)) {
             dialog.getButton(which)?.apply {

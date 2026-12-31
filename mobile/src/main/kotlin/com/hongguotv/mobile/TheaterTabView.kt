@@ -410,7 +410,8 @@ internal class TheaterTabView(
             val col = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(6), dp(3), dp(6), dp(3))
+                minimumHeight = dp(36)
+                setPadding(dp(6), dp(6), dp(6), dp(4))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -424,7 +425,7 @@ internal class TheaterTabView(
                 isSingleLine = true
                 maxLines = 1
                 ellipsize = null
-                setTextColor(if (selected) MobileStyle.accent else MobileStyle.textSecondary)
+                setTextColor(if (selected) MobileStyle.accentText else MobileStyle.textSecondary)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,

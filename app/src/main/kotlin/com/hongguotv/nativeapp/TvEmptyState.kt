@@ -5,7 +5,12 @@ import android.view.Gravity
 import android.widget.*
 
 /** Readable, non-focusable guidance; actions remain with the owning screen. */
-internal class TvEmptyState(context: Context, title: String, detail: String) : LinearLayout(context) {
+internal class TvEmptyState(
+    context: Context,
+    title: String,
+    detail: String,
+    glyphKind: Int = 7,
+) : LinearLayout(context) {
     val heading = TextView(context)
     val description = TextView(context)
     init {
@@ -14,7 +19,7 @@ internal class TvEmptyState(context: Context, title: String, detail: String) : L
         val density = resources.displayMetrics.density
         fun dp(n: Int) = (n * density).toInt()
         setPadding(dp(24), dp(24), dp(24), dp(32))
-        addView(ImageView(context).apply { setImageDrawable(TvGlyph(7, dp(38), TvStyle.muted)); importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }, LayoutParams(dp(38), dp(38)).apply { bottomMargin = dp(20) })
+        addView(ImageView(context).apply { setImageDrawable(TvGlyph(glyphKind, dp(38), TvStyle.muted)); importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }, LayoutParams(dp(38), dp(38)).apply { bottomMargin = dp(20) })
         heading.text = title; heading.textSize = 21f; heading.setTextColor(TvStyle.text); heading.gravity = Gravity.CENTER
         heading.typeface = android.graphics.Typeface.DEFAULT_BOLD
         addView(heading, LayoutParams(-1, -2))

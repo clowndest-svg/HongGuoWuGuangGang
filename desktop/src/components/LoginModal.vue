@@ -1,21 +1,25 @@
 <template>
   <!-- 登录弹窗（短信验证码 + 红果 App 扫码登录） -->
-  <div v-if="visible" role="dialog" aria-modal="true" class="modal-mask" @click.self="emit('close')">
+  <div v-if="visible" role="dialog" aria-modal="true" aria-labelledby="login-modal-title" class="modal-mask" @click.self="emit('close')">
     <div class="modal modal-login card">
       <div class="modal-head">
         <div class="modal-title-group">
           <span class="modal-brand-badge">红果</span>
           <div>
-            <h3>登录红果账号</h3>
+            <h3 id="login-modal-title">登录红果账号</h3>
             <p class="modal-subtitle">云端同步追剧收藏、观看历史与新季上线提醒</p>
           </div>
         </div>
-        <button type="button" class="win-btn" aria-label="关闭登录弹窗" @click="emit('close')">✕</button>
+        <button type="button" class="win-btn" aria-label="关闭登录弹窗" @click="emit('close')">
+          <UiIcon name="close" :size="15" />
+        </button>
       </div>
 
-      <div class="segmented-tabs" role="tablist">
+      <div class="segmented-tabs" role="tablist" aria-label="登录方式">
         <button
           type="button"
+          role="tab"
+          :aria-selected="loginTab === 'sms'"
           class="seg-tab"
           :class="{ active: loginTab === 'sms' }"
           @click="switchLoginTab('sms')"
@@ -24,6 +28,8 @@
         </button>
         <button
           type="button"
+          role="tab"
+          :aria-selected="loginTab === 'qr'"
           class="seg-tab"
           :class="{ active: loginTab === 'qr' }"
           @click="switchLoginTab('qr')"
@@ -122,6 +128,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue';
 import { bridgeApi, BridgeError } from '../api/bridge';
+import UiIcon from './UiIcon.vue';
 
 const props = defineProps<{
   visible: boolean;
@@ -437,7 +444,7 @@ onBeforeUnmount(() => {
 }
 .seg-tab.active {
   background: var(--bg-panel);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-weight: 700;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
 }
@@ -543,19 +550,19 @@ onBeforeUnmount(() => {
   color: var(--text-sub);
 }
 .status-banner.is-success {
-  background: rgba(0, 181, 120, 0.12);
-  border-color: rgba(0, 181, 120, 0.35);
-  color: var(--success);
+  background: var(--success-soft);
+  border-color: var(--success-border);
+  color: var(--success-ink);
 }
 .status-banner.is-error {
-  background: rgba(245, 108, 108, 0.13);
-  border-color: rgba(245, 108, 108, 0.38);
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
   color: var(--danger);
 }
 .banner-link {
   border: none;
   background: transparent;
-  color: var(--accent);
+  color: var(--accent-ink);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;

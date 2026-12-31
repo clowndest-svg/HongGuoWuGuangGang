@@ -504,6 +504,7 @@ internal class FeedTabView(
             val rail = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
+                MobileStyle.applySystemBarInsets(this, applyRight = true)
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -526,9 +527,10 @@ internal class FeedTabView(
             rail.addView(hideBtn)
             container.addView(rail)
 
-            // 左下角剧目信息与红色大 CTA
+            // 左下角剧目信息与品牌主按钮
             val bottomInfo = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
+                MobileStyle.applySystemBarInsets(this, applyLeft = true)
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -705,8 +707,8 @@ internal class FeedTabView(
             ).apply { bottomMargin = dp(16) }
         }
         val circle = FrameLayout(activity).apply {
-            background = MobileStyle.roundedBg(0x5512151E, 22, activity, 0x24FFFFFF)
-            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
+            background = MobileStyle.roundedBg(MobileStyle.overlayPillFill, 22, activity, MobileStyle.overlayPillStroke)
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
         }
         val iv = ImageView(activity).apply {
             setImageDrawable(MobileIcons.drawable(activity, iconKind, 22, tint))
@@ -715,7 +717,7 @@ internal class FeedTabView(
         circle.addView(iv)
         val tv = TextView(activity).apply {
             text = label
-            textSize = 11f
+            textSize = 12f
             setTextColor(Color.WHITE)
             setShadowLayer(4f, 0f, 1f, 0xCC000000.toInt())
             layoutParams = LinearLayout.LayoutParams(

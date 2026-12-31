@@ -33,7 +33,12 @@
         v-for="item in items"
         :key="item.id"
         class="poster-card card"
+        role="button"
+        tabindex="0"
+        :aria-label="`观看 ${item.title}`"
         @click="emit('openSeries', item)"
+        @keydown.enter.prevent="emit('openSeries', item)"
+        @keydown.space.prevent="emit('openSeries', item)"
       >
         <img
           v-if="coverSrc(item.cover)"
